@@ -16,11 +16,6 @@ concurrency:
 
 env:
   CFST_VERSION: "2.3.5"
-  # Docker Hub 仓库名固定为 cfspeedtest，避免再增加一个 Secret。
-  # 首次使用前请在 Docker Hub 创建同名仓库（建议 public），或改掉 DOCKERHUB_IMAGE。
-  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-  DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/cfspeedtest
 
 jobs:
   build:
@@ -28,6 +23,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Check Docker Hub secrets
+        id: hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "检测到 Docker Hub Secrets，仓库：${DOCKERHUB_USERNAME}/cfspeedtest"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "未配置 Docker Hub Secrets，只发布 GHCR，跳过 Docker Hub。"
+          fi
 
       - name: Prepare lowercase image name
         id: image
@@ -72,15 +81,16 @@ jobs:
           provenance: false
 
       - name: Login to Docker Hub
-        if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+        if: steps.hub.outputs.enabled == 'true'
         uses: docker/login-action@v3
         with:
-          username: ${{ env.DOCKERHUB_USERNAME }}
-          password: ${{ env.DOCKERHUB_TOKEN }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Mirror tags to Docker Hub
-        if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+        if: steps.hub.outputs.enabled == 'true'
         env:
+          DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/cfspeedtest
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
@@ -93,14 +103,19 @@ jobs:
           done
 
       - name: Summary
+        env:
+          DOCKERHUB_ENABLED: ${{ steps.hub.outputs.enabled }}
+          DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/cfspeedtest
         run: |
           {
             echo "### 镜像构建完成"
             echo ""
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
-            if [ -n "${DOCKERHUB_USERNAME}" ]; then
+            if [ "${DOCKERHUB_ENABLED}" = "true" ]; then
               echo "${DOCKERHUB_IMAGE}:latest"
+            else
+              echo "Docker Hub: 未配置 Secrets，已跳过"
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
