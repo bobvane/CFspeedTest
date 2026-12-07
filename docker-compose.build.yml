@@ -1,0 +1,9 @@
+services:
+  cfip:
+    build:
+      context: .
+      args:
+        CFST_VERSION: "2.3.5"
+        # 国内构建 GitHub 慢/失败时，取消下一行注释并改成可用加速地址：
+        # CFST_TARBALL_URL: "https://ghfast.top/https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.3.5/cfst_linux_amd64.tar.gz"
+    image: cfip-nas:latest

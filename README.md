@@ -99,11 +99,14 @@ data/latest/  +  data/history/<run_id>/
 
 ```bash
 cd /volume1/docker/cfip
-sudo docker compose up -d --build
+sudo docker compose pull
+sudo docker compose up -d
 sudo docker compose logs -f
 ```
 
-> 多架构构建依赖 BuildKit / buildx（Docker Engine 23+ 默认启用）。旧版群晖如果只提供 `docker-compose`，把命令里的 `docker compose` 换成 `docker-compose` 即可；ARM 设备建议确认 Docker 版本足够新。
+`docker-compose.yml` 默认使用 GitHub Actions 构建好的 `ghcr.io/bobvane/cfspeedtest:latest`（多架构、public），NAS 不需要本地编译，也不需要访问 GitHub Releases。想本地构建见 5.3。
+
+> 旧版群晖如果只提供 `docker-compose`，把命令里的 `docker compose` 换成 `docker-compose` 即可。使用 GHCR 镜像不依赖 BuildKit；只有本地构建时才需要 Docker Engine 23+ / buildx。
 
 首次启动会自动生成 `./data/config.json`，并立即执行一次测速（`run_on_start`）。浏览器打开：
 
@@ -125,9 +128,15 @@ environment:
 
 具体 UID/GID 可在 NAS 的 SSH 中用 `id 你的用户名` 查看。容器会先 `chown` 数据目录，再以该用户运行。
 
-### 5.3 国内构建时 GitHub 下载慢
+### 5.3 本地构建镜像（可选）
 
-Docker 构建阶段需要从 GitHub Releases 下载 CFST。如果 NAS 访问 GitHub 不稳定，可在 `docker-compose.yml` 的 `build.args` 中启用镜像加速地址：
+只有想改代码或不想用预构建镜像时才需要本地构建：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+Docker 构建阶段需要从 GitHub Releases 下载 CFST。如果 NAS 访问 GitHub 不稳定，可在 `docker-compose.build.yml` 的 `build.args` 中启用镜像加速地址：
 
 ```yaml
 build:
@@ -139,7 +148,7 @@ build:
 
 注意把 `amd64` 换成你的架构（`arm64`、`armv7` 等）。也可以在一台能访问 GitHub 的电脑上构建好后 `docker save` / `docker load` 到 NAS。
 
-### 5.4 使用 GitHub Actions 构建的镜像（推荐）
+### 5.4 使用 GitHub Actions 构建的镜像（默认）
 
 仓库自带 `.github/workflows/docker.yml`。推送代码后会自动构建 `linux/amd64`、`linux/arm64`、`linux/arm/v7` 多架构镜像，并：
 
@@ -162,13 +171,12 @@ build:
 拉取镜像：
 
 ```bash
-docker pull <DOCKERHUB_USERNAME>/cfspeedtest:latest
-# 或者
-docker login ghcr.io
 docker pull ghcr.io/bobvane/cfspeedtest:latest
+# 配置好 Secrets 并运行 Actions 后：
+docker pull <DOCKERHUB_USERNAME>/cfspeedtest:latest
 ```
 
-使用预构建镜像时，把 `docker-compose.yml` 中的 `build:` 换成 `image:`：
+`docker-compose.yml` 默认已经使用 GHCR 镜像。如果要用 Docker Hub 镜像，只改 `image:` 一行：
 
 ```yaml
 services:
@@ -190,7 +198,7 @@ docker compose pull
 docker compose up -d
 ```
 
-> GHCR 包第一次推送后默认是 private。需要公开拉取时，到仓库的 `Packages` → 包设置 → `Change visibility` 改为 public，或者先在 NAS 上 `docker login ghcr.io`。
+> 本仓库的 GHCR 镜像已确认可以匿名拉取。如果你 fork 后重新发布，新包默认可能是 private，需要到 `Packages` → 包设置 → `Change visibility` 改为 public，或者在 NAS 上 `docker login ghcr.io`。
 >
 > 如果 Actions 无法推送 GHCR，检查 `Settings → Actions → General → Workflow permissions` 是否允许 Read and write permissions。
 

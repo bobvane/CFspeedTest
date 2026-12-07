@@ -1,14 +1,10 @@
 services:
   cfip:
-    build:
-      context: .
-      args:
-        CFST_VERSION: "2.3.5"
-        # 国内构建 GitHub 慢/失败时，取消下一行注释并改成可用加速地址：
-        # CFST_TARBALL_URL: "https://ghfast.top/https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.3.5/cfst_linux_amd64.tar.gz"
-    image: cfip-nas:latest
-    # 使用 Actions 推送好的镜像时，注释掉上面的 build: 和 image:，
-    # 改用下面这行（仓库名固定为 cfspeedtest）：
+    # 默认使用 GitHub Actions 构建好的多架构镜像（public，可直接拉取）。
+    # 想本地构建时改用：
+    #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+    image: ghcr.io/bobvane/cfspeedtest:latest
+    # 配置好 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN 并运行 Actions 后，也可以改用：
     # image: <DOCKERHUB_USERNAME>/cfspeedtest:latest
     container_name: cfip-nas
     restart: unless-stopped
