@@ -113,10 +113,10 @@ sudo docker compose logs -f
 首次启动会自动生成 `./data/config.json`，并立即执行一次测速（`run_on_start`）。浏览器打开：
 
 ```
-http://NAS_IP:8080
+http://NAS_IP:1515
 ```
 
-默认使用 `network_mode: host`，更接近 NAS 的真实出口，也更容易让 IPv6 直连生效。如果 8080 被占用，修改 `data/config.json` 中的 `web.port` 后重启容器。
+默认使用 `network_mode: host`，更接近 NAS 的真实出口，也更容易让 IPv6 直连生效。如果 1515 被占用，修改 `data/config.json` 中的 `web.port` 后重启容器。
 
 ### 5.2 群晖 / 威联通权限
 
@@ -287,7 +287,7 @@ docker compose up -d
 ### 6.4 Web
 
 ```json
-"web": { "enabled": true, "host": "0.0.0.0", "port": 8080, "token": "" }
+"web": { "enabled": true, "host": "0.0.0.0", "port": 1515, "token": "" }
 ```
 
 `token` 非空时，调用 `POST /api/scan` 必须带 `X-Token` 或 `?token=`。查看结果和下载文件不鉴权，建议只在内网使用，不要直接暴露公网。
@@ -387,7 +387,7 @@ data/
 
 ## 8. Web 控制台与 API
 
-打开 `http://NAS_IP:8080`：
+打开 `http://NAS_IP:1515`：
 
 - 顶部显示运行状态、下次定时时间、上次结果；
 - 「立即测速」把任务加入串行队列；
@@ -410,7 +410,7 @@ API：
 示例：
 
 ```bash
-curl -X POST http://NAS_IP:8080/api/scan -H "X-Token: change-me"
+curl -X POST http://NAS_IP:1515/api/scan -H "X-Token: change-me"
 cat /volume1/docker/cfip/data/latest/best.txt
 ```
 
@@ -505,7 +505,7 @@ A：优先换自建测速地址；用 `-debug` 参数加进 `cfst_args` 看具�
 A：CFST 需要遍历约 6000 个 `/24` 候选。默认 `-n 100 -t 4` 在多数 NAS 上几分钟完成；若网络丢包严重，连接超时会让耗时长。可降低 `-t` 或放宽 `-tl`，并关注 `timeout_minutes`。
 
 **Q：Web 打不开？**
-A：确认容器在运行：`docker compose ps`；`network_mode: host` 时直接访问 `NAS_IP:8080`；使用端口映射时确认 `ports` 和 `web.port` 一致；NAS 防火墙放行。
+A：确认容器在运行：`docker compose ps`；`network_mode: host` 时直接访问 `NAS_IP:1515`；使用端口映射时确认 `ports` 和 `web.port` 一致；NAS 防火墙放行。
 
 **Q：DNS 更新后客户端还是连到别的 IP？**
 A：检查记录是否为灰云（`proxied: false`）、TTL 是否生效、本地 DNS 缓存；也要确认客户端没有使用自己的 DoH/代理。
@@ -526,7 +526,7 @@ A：修改的是 `data/config.json`，改完执行 `docker compose restart`。We
 A：不会。定时任务依赖容器持续运行；NAS 休眠或关机期间错过的时间点不会补跑，恢复后会从下一次计划时间继续。
 
 **Q：可以用 Windows Docker Desktop 吗？**
-A：可以调试，但 `network_mode: host` 在 Docker Desktop 上不可用，请改用 `ports: ["8080:8080"]`，且测速结果不代表 NAS/路由器的真实出口。
+A：可以调试，但 `network_mode: host` 在 Docker Desktop 上不可用，请改用 `ports: ["1515:1515"]`，且测速结果不代表 NAS/路由器的真实出口。
 
 ---
 

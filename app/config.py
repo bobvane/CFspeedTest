@@ -41,7 +41,7 @@ DEFAULTS: dict[str, Any] = {
         "max_loss_rate": None,
     },
     "storage": {"retain_days": 30, "keep_runs": 0},
-    "web": {"enabled": True, "host": "0.0.0.0", "port": 8080, "token": ""},
+    "web": {"enabled": True, "host": "0.0.0.0", "port": 1515, "token": ""},
     "notify": {
         "enabled": False,
         "type": "telegram",
@@ -137,7 +137,7 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
 
     web = cfg["web"]
     web["enabled"] = bool(web.get("enabled", True))
-    web["port"] = _as_int(web.get("port"), 8080, 1, 65535)
+    web["port"] = _as_int(web.get("port"), 1515, 1, 65535)
     web["host"] = str(web.get("host") or "0.0.0.0")
     web["token"] = str(web.get("token") or "")
 

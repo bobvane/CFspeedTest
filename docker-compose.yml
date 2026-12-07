@@ -9,7 +9,7 @@ services:
     container_name: cfip-nas
     restart: unless-stopped
     # 推荐 host 网络：更接近 NAS 真实出口，IPv6 也更容易通。
-    # 若 NAS 上 8080 端口被占用，改 config.json 里的 web.port。
+    # 若 NAS 上 1515 端口被占用，改 config.json 里的 web.port。
     network_mode: host
     environment:
       TZ: Asia/Shanghai
@@ -24,7 +24,7 @@ services:
       - ./data:/data
     # 如果不用 host 网络，删除 network_mode 并改用端口映射：
     # ports:
-    #   - "8080:8080"
+    #   - "1515:1515"
     logging:
       driver: json-file
       options:
