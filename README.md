@@ -89,16 +89,18 @@ data/latest/  +  data/history/<run_id>/
 
 ### 5.1 通用 Linux / NAS（SSH）
 
-把整个项目目录上传到 NAS，例如群晖：
+在 NAS 上直接克隆仓库（目录可以自定义，例如群晖 `/volume1/docker/cfip`）：
 
+```bash
+git clone https://github.com/bobvane/CFspeedTest.git /volume1/docker/cfip
+cd /volume1/docker/cfip
 ```
-/volume1/docker/cfip/
-```
+
+如果 NAS 没有 `git`，也可以在 GitHub 页面下载 ZIP 后通过 File Station 上传解压，效果一样。
 
 然后：
 
 ```bash
-cd /volume1/docker/cfip
 sudo docker compose pull
 sudo docker compose up -d
 sudo docker compose logs -f
@@ -162,6 +164,10 @@ build:
    - `DOCKERHUB_TOKEN`：Docker Hub → Account settings → Security → New Access Token，权限至少 **Read & Write**
 2. 在 Docker Hub 创建仓库 `cfspeedtest`（建议 public，NAS 拉取最方便；私有仓库则需在 NAS 上 `docker login`）。
 3. 打开仓库的 `Actions` 页面运行 `docker` 工作流，或直接 push 到 `main` 触发。
+
+> 添加 Secrets 不会自动补跑之前的构建。填好两个 Secret 后，请到 `Actions → docker → Run workflow` 手动触发一次，才会把镜像同步到 Docker Hub。
+>
+> Docker Hub 仓库名固定为 `cfspeedtest`。想换名字，同时修改工作流里的 `DOCKERHUB_IMAGE` 和 `docker-compose.yml` 的 `image:` 即可。
 
 标签规则：
 
