@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import os
+import queue
+import signal
+import sys
+import threading
+from collections import deque
+from datetime import datetime, timedelta, tzinfo
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import __version__
+from .config import load_config
+from .dnsupdate import update_dns
+from .notify import send as send_notify
+from .scanner import Scanner
+from .storage import (
+    list_history,
+    load_latest,
+    prune_history,
+    publish_latest,
+    publish_run_summary,
+)
+from .web import create_server
+
+log = logging.getLogger(__name__)
+
+
+class Service:
+    def __init__(
+        self,
+        cfg: dict[str, Any],
+        data_dir: Path,
+        cfst_cmd: list[str],
+        candidates_dir: Path,
+    ) -> None:
+        self.cfg = cfg
+        self.data_dir = Path(data_dir)
+        self.tz = _resolve_timezone(cfg["schedule"]["timezone"])
+        self.scanner = Scanner(cfg, self.data_dir, cfst_cmd, candidates_dir, self.tz)
+
+        self.queue: queue.Queue[str | None] = queue.Queue()
+        self.stop_event = threading.Event()
+        self.state_lock = threading.Lock()
+        self.log_lines: deque[str] = deque(maxlen=120)
+        self.latest: dict[str, Any] | None = None
+        self.history: list[dict[str, Any]] = []
+        self._active = False
+        self.state: dict[str, Any] = {
+            "status": "starting",
+            "run_id": None,
+            "trigger": None,
+            "started_at": None,
+            "current_version": None,
+            "next_run": None,
+            "last_error": None,
+            "last_duration": None,
+        }
+
+        self._runner_thread: threading.Thread | None = None
+        self._scheduler_thread: threading.Thread | None = None
+        self._httpd: Any = None
+        self._http_thread: threading.Thread | None = None
+
+    # ------------------------------------------------------------- 生命周期
+
+    def start(self) -> None:
+        self.latest = load_latest(self.data_dir)
+        self.history = list_history(self.data_dir)
+        self._set_state(status="idle")
+
+        self._runner_thread = threading.Thread(
+            target=self._runner_loop, name="scan-runner", daemon=True
+        )
+        self._runner_thread.start()
+
+        self._start_web()
+        self._scheduler_thread = threading.Thread(
+            target=self._scheduler_loop, name="scheduler", daemon=True
+        )
+        self._scheduler_thread.start()
+
+        if self.cfg["schedule"]["run_on_start"]:
+            if self.request_scan("startup"):
+                log.info("run_on_start 已开启，启动后将立即执行一次测速")
+            else:
+                log.info("启动测速未入队（已有任务在运行）")
+
+    def wait(self) -> None:
+        self.stop_event.wait()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self.scanner.terminate_current()
+        self.queue.put(None)
+
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+            except Exception:  # noqa: BLE001
+                log.debug("关闭 Web 服务失败", exc_info=True)
+            try:
+                self._httpd.server_close()
+            except Exception:  # noqa: BLE001
+                log.debug("关闭 Web socket 失败", exc_info=True)
+
+        for thread in (self._scheduler_thread, self._http_thread, self._runner_thread):
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=8)
+        log.info("服务已停止")
+
+    # ----------------------------------------------------------------- 扫描
+
+    def request_scan(self, trigger: str) -> bool:
+        with self.state_lock:
+            if self._active or not self.queue.empty():
+                return False
+            self._active = True
+            self.queue.put(trigger)
+        return True
+
+    def _runner_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                trigger = self.queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if trigger is None:
+                self.queue.task_done()
+                break
+            try:
+                self._execute_scan(trigger)
+            except Exception as exc:  # noqa: BLE001 - runner 必须继续存活
+                log.exception("测速任务异常")
+                with self.state_lock:
+                    self.state["status"] = "idle"
+                    self.state["last_error"] = str(exc)
+            finally:
+                with self.state_lock:
+                    self._active = False
+                self.queue.task_done()
+
+    def _execute_scan(self, trigger: str) -> None:
+        started = datetime.now(self.tz)
+        with self.state_lock:
+            self.state.update(
+                status="scanning",
+                run_id=None,
+                trigger=trigger,
+                started_at=started.isoformat(timespec="seconds"),
+                current_version=None,
+                last_error=None,
+            )
+            self.log_lines.clear()
+
+        def listener(event: dict[str, Any]) -> None:
+            kind = event.get("event")
+            with self.state_lock:
+                if kind == "run_start":
+                    self.state["run_id"] = event.get("run_id")
+                elif kind == "version_start":
+                    self.state["current_version"] = event.get("version")
+                elif kind == "log":
+                    line = (event.get("line") or "").strip()
+                    if line:
+                        self.log_lines.append(line)
+
+        log.info("开始执行测速任务 trigger=%s", trigger)
+        summary = self.scanner.run(trigger, listener)
+
+        if self.cfg["dns"]["enabled"] and summary.get("ok"):
+            summary["dns"] = update_dns(self.cfg, summary)
+        elif self.cfg["dns"]["enabled"]:
+            summary["dns"] = {"ok": False, "error": "本轮无可用结果，跳过 DNS 更新"}
+
+        if self.cfg["notify"]["enabled"]:
+            summary["notify"] = send_notify(self.cfg, summary)
+
+        run_dir = self.data_dir / "history" / summary["run_id"]
+        publish_run_summary(run_dir, summary)
+        publish_latest(self.data_dir, run_dir, summary)
+        prune_history(
+            self.data_dir,
+            int(self.cfg["storage"]["retain_days"]),
+            int(self.cfg["storage"]["keep_runs"]),
+        )
+
+        with self.state_lock:
+            self.latest = summary
+            self.history = list_history(self.data_dir)
+            self.state.update(
+                status="idle",
+                run_id=summary["run_id"],
+                started_at=summary["started_at"],
+                last_duration=summary.get("duration_seconds"),
+                last_error=summary.get("error") if not summary["ok"] else None,
+            )
+
+    # ----------------------------------------------------------------- 定时
+
+    def _scheduler_loop(self) -> None:
+        while not self.stop_event.is_set():
+            schedule = self.cfg["schedule"]
+            if not schedule["enabled"]:
+                self._set_next_run(None)
+                self.stop_event.wait(60)
+                continue
+
+            now = datetime.now(self.tz)
+            next_run = next_run_after(now, schedule["times"], self.tz)
+            if next_run is None:
+                self._set_next_run(None)
+                self.stop_event.wait(60)
+                continue
+            self._set_next_run(next_run.isoformat(timespec="seconds"))
+            log.info("下次定时测速：%s", next_run.strftime("%Y-%m-%d %H:%M:%S %Z"))
+
+            while not self.stop_event.is_set():
+                remaining = (next_run - datetime.now(self.tz)).total_seconds()
+                if remaining <= 0:
+                    break
+                self.stop_event.wait(min(remaining, 30))
+
+            if self.stop_event.is_set():
+                break
+            if self.request_scan("schedule"):
+                log.info("定时任务已入队")
+            else:
+                log.warning("定时任务触发时已有测速在运行或排队，已跳过本轮")
+            self.stop_event.wait(2)
+
+    def _set_next_run(self, value: str | None) -> None:
+        with self.state_lock:
+            if self.state.get("next_run") != value:
+                self.state["next_run"] = value
+
+    # ----------------------------------------------------------------- Web
+
+    def _start_web(self) -> None:
+        if not self.cfg["web"]["enabled"]:
+            log.info("Web 控制台已禁用")
+            return
+        try:
+            self._httpd = create_server(self)
+        except OSError as exc:
+            log.error("Web 控制台启动失败：%s", exc)
+            self._httpd = None
+            return
+        self._http_thread = threading.Thread(
+            target=self._httpd.serve_forever,
+            kwargs={"poll_interval": 0.5},
+            name="web-server",
+            daemon=True,
+        )
+        self._http_thread.start()
+
+    # ------------------------------------------------------------- 状态查询
+
+    def get_status(self) -> dict[str, Any]:
+        with self.state_lock:
+            status = dict(self.state)
+            status["queue_size"] = self.queue.qsize()
+            status["version"] = __version__
+            status["config_path"] = self.cfg.get("_config_path")
+            status["timezone"] = str(self.tz)
+            status["schedule_enabled"] = self.cfg["schedule"]["enabled"]
+            status["schedule_times"] = list(self.cfg["schedule"]["times"])
+            status["ip_version"] = self.cfg["scan"]["ip_version"]
+            status["web_token_required"] = bool(self.cfg["web"]["token"])
+        return status
+
+    def get_latest(self) -> dict[str, Any] | None:
+        with self.state_lock:
+            return self.latest
+
+    def get_history(self) -> list[dict[str, Any]]:
+        with self.state_lock:
+            return list(self.history)
+
+    def get_log_lines(self) -> list[str]:
+        with self.state_lock:
+            return list(self.log_lines)
+
+    def _set_state(self, **values: Any) -> None:
+        with self.state_lock:
+            self.state.update(values)
+
+
+def next_run_after(now: datetime, times: list[str], tz: tzinfo) -> datetime | None:
+    best: datetime | None = None
+    for value in times:
+        try:
+            hour, minute = (int(part) for part in value.split(":", 1))
+        except (TypeError, ValueError):
+            continue
+        for offset in (0, 1):
+            day = (now + timedelta(days=offset)).date()
+            candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
+            if candidate > now + timedelta(seconds=1) and (best is None or candidate < best):
+                best = candidate
+    return best
+
+
+def _resolve_timezone(name: str) -> tzinfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        fallback = datetime.now().astimezone().tzinfo
+        log.warning("时区 %r 不可用，回退为系统时区 %s", name, fallback)
+        if fallback is None:
+            from datetime import timezone
+
+            return timezone.utc
+        return fallback
+
+
+def setup_logging(data_dir: Path) -> None:
+    Path(data_dir, "logs").mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if root.handlers:
+        return
+    formatter = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
+    stream = logging.StreamHandler(sys.stdout)
+    stream.setFormatter(formatter)
+    file_handler = logging.handlers.RotatingFileHandler(
+        Path(data_dir, "logs", "app.log"),
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(formatter)
+    root.addHandler(stream)
+    root.addHandler(file_handler)
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+
+
+def main() -> None:
+    app_dir = Path(__file__).resolve().parent
+    project_dir = app_dir.parent
+    data_dir = Path(os.environ.get("CFIP_DATA_DIR") or (project_dir / "data"))
+    data_dir.mkdir(parents=True, exist_ok=True)
+    setup_logging(data_dir)
+
+    template = Path(os.environ.get("CFIP_DEFAULT_CONFIG") or (project_dir / "config.default.json"))
+    cfg = load_config(data_dir, template)
+    cfst_cmd = [os.environ.get("CFST_BIN") or "/app/bin/cfst"]
+    candidates_dir = Path(os.environ.get("CFIP_CFST_DIR") or (project_dir / "cfst"))
+
+    service = Service(cfg, data_dir, cfst_cmd, candidates_dir)
+
+    def handle_signal(signum: int, _frame: Any) -> None:
+        log.info("收到信号 %s，准备退出", signum)
+        service.stop_event.set()
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    if hasattr(signal, "SIGINT"):
+        signal.signal(signal.SIGINT, handle_signal)
+
+    log.info("cfip-nas v%s 启动", __version__)
+    log.info("配置文件：%s", cfg.get("_config_path"))
+    log.info(
+        "定时：%s，时区：%s，IP 类型：%s",
+        ", ".join(cfg["schedule"]["times"]) if cfg["schedule"]["enabled"] else "已禁用",
+        cfg["schedule"]["timezone"],
+        cfg["scan"]["ip_version"],
+    )
+    log.info("数据目录：%s", data_dir)
+
+    service.start()
+    try:
+        service.wait()
+    finally:
+        service.stop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import copy
+import csv
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+from app.config import DEFAULTS
+from app.main import next_run_after
+from app.scanner import Scanner
+from app.storage import (
+    load_latest,
+    parse_result_csv,
+    publish_latest,
+    publish_run_summary,
+    select_best,
+)
+
+HERE = Path(__file__).resolve().parent
+FAKE_CFST = HERE / "fake_cfst.py"
+
+
+def make_config(**scan_overrides):
+    cfg = copy.deepcopy(DEFAULTS)
+    cfg["scan"].update(scan_overrides)
+    cfg["schedule"]["times"] = ["04:15"]
+    return cfg
+
+
+class StorageTests(unittest.TestCase):
+    def test_parse_and_select(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "result.csv"
+            with path.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["IP 地址", "已发送", "已接收", "丢包率", "平均延迟", "下载速度(MB/s)", "地区码"])
+                writer.writerow(["1.1.1.1", "4", "4", "0.00", "100", "5.0", "HKG"])
+                writer.writerow(["1.1.1.2", "4", "3", "0.25", "50", "20.0", "NRT"])
+                writer.writerow(["1.1.1.3", "4", "4", "0.00", "30", "0.0", "N/A"])
+                writer.writerow(["1.1.1.2", "4", "3", "0.25", "50", "20.0", "NRT"])
+
+            rows = parse_result_csv(path)
+            self.assertEqual(len(rows), 4)
+            best = select_best(rows, 2)
+            self.assertEqual([row["ip"] for row in best], ["1.1.1.2", "1.1.1.1"])
+
+            no_speed = select_best(rows, 2, min_speed_mbs=1000)
+            self.assertEqual(no_speed, [])
+
+            latency_rows = select_best(
+                [row for row in rows if row["speed_mbs"] == 0], 1
+            )
+            self.assertEqual(latency_rows[0]["ip"], "1.1.1.3")
+
+    def test_publish_latest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            run_dir = data_dir / "history" / "20260101-000000"
+            (run_dir / "ipv4").mkdir(parents=True)
+            (run_dir / "ipv4" / "result.csv").write_text("IP\n1.1.1.1\n", encoding="utf-8")
+            summary = {
+                "run_id": "20260101-000000",
+                "versions": {
+                    "ipv4": {
+                        "best": [{"ip": "1.1.1.1"}],
+                        "csv": "ipv4/result.csv",
+                        "log": "ipv4/cfst.log",
+                    }
+                },
+                "best": {"ipv4": ["1.1.1.1"], "ipv6": []},
+            }
+            publish_run_summary(run_dir, summary)
+            publish_latest(data_dir, run_dir, summary)
+            latest = load_latest(data_dir)
+            self.assertEqual(latest["best"]["ipv4"], ["1.1.1.1"])
+            self.assertEqual((data_dir / "latest" / "best.txt").read_text(encoding="utf-8"), "1.1.1.1\n")
+
+
+class ScannerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.data_dir = self.root / "data"
+        self.candidates = self.root / "cfst"
+        self.candidates.mkdir()
+        (self.candidates / "ip.txt").write_text("104.16.0.0/12\n", encoding="utf-8")
+        (self.candidates / "ipv6.txt").write_text("2606:4700::/32\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def scanner(self, cfg):
+        return Scanner(
+            cfg,
+            self.data_dir,
+            [sys.executable, str(FAKE_CFST)],
+            self.candidates,
+            timezone.utc,
+        )
+
+    def test_ipv4_scan_and_publish(self):
+        cfg = make_config(ip_version="ipv4", top_n=2)
+        summary = self.scanner(cfg).run("manual")
+        self.assertTrue(summary["ok"])
+        best = summary["versions"]["ipv4"]["best"]
+        self.assertEqual([row["ip"] for row in best], ["104.16.1.2", "104.16.1.1"])
+        command = summary["versions"]["ipv4"]["command"]
+        self.assertIn("-f", command)
+        self.assertEqual(command[command.index("-f") + 1], "ip.txt")
+        self.assertIn("-o", command)
+        self.assertEqual(command[command.index("-o") + 1], "result.csv")
+
+        run_dir = self.data_dir / "history" / summary["run_id"]
+        publish_run_summary(run_dir, summary)
+        publish_latest(self.data_dir, run_dir, summary)
+        latest = load_latest(self.data_dir)
+        self.assertTrue(latest["ok"])
+        self.assertEqual(
+            (self.data_dir / "latest" / "best-ipv4.txt").read_text(encoding="utf-8"),
+            "104.16.1.2\n104.16.1.1\n",
+        )
+        self.assertTrue((run_dir / "ipv4" / "cfst.log").exists())
+
+    def test_both_versions(self):
+        cfg = make_config(ip_version="both", top_n=3)
+        summary = self.scanner(cfg).run("test")
+        self.assertTrue(summary["ok"])
+        self.assertIn("ipv4", summary["versions"])
+        self.assertIn("ipv6", summary["versions"])
+        self.assertEqual(summary["versions"]["ipv6"]["best"][0]["ip"], "2606:4700::2")
+
+    def test_custom_candidate_filters_family(self):
+        custom = self.root / "custom.txt"
+        custom.write_text("# comment\n104.16.0.0/24\n2606:4700::/32\n", encoding="utf-8")
+        cfg = make_config(ip_version="ipv6", candidate_file=str(custom), top_n=3)
+        summary = self.scanner(cfg).run("manual")
+        self.assertTrue(summary["ok"])
+        generated = (
+            self.data_dir / "history" / summary["run_id"] / "ipv6" / "ipv6.txt"
+        ).read_text(encoding="utf-8")
+        self.assertEqual(generated, "2606:4700::/32\n")
+
+    def test_failure_is_reported(self):
+        cfg = make_config(ip_version="ipv4")
+        with mock.patch.dict(os.environ, {"FAKE_CFST_FAIL": "1"}):
+            summary = self.scanner(cfg).run("manual")
+        self.assertFalse(summary["ok"])
+        self.assertIn("退出码 2", summary["versions"]["ipv4"]["error"])
+
+    def test_empty_csv_is_reported(self):
+        cfg = make_config(ip_version="ipv4")
+        with mock.patch.dict(os.environ, {"FAKE_CFST_EMPTY": "1"}):
+            summary = self.scanner(cfg).run("manual")
+        self.assertFalse(summary["ok"])
+        self.assertIn("没有解析到", summary["versions"]["ipv4"]["error"])
+
+    def test_zero_speed_falls_back_to_latency_with_warning(self):
+        cfg = make_config(ip_version="ipv4", top_n=3)
+        with mock.patch.dict(os.environ, {"FAKE_CFST_ZERO_SPEED": "1"}):
+            summary = self.scanner(cfg).run("manual")
+        info = summary["versions"]["ipv4"]
+        self.assertTrue(info["ok"])
+        self.assertIn("仅按延迟排序", info["warning"])
+        self.assertEqual(
+            [row["ip"] for row in info["best"]],
+            ["104.16.1.1", "104.16.1.2", "104.16.1.3"],
+        )
+
+
+class SchedulerTests(unittest.TestCase):
+    def test_next_run_today_and_tomorrow(self):
+        tz = timezone.utc
+        now = datetime(2026, 12, 7, 3, 0, tzinfo=tz)
+        nxt = next_run_after(now, ["04:15"], tz)
+        self.assertEqual(nxt, datetime(2026, 12, 7, 4, 15, tzinfo=tz))
+
+        after = datetime(2026, 12, 7, 5, 0, tzinfo=tz)
+        nxt = next_run_after(after, ["04:15"], tz)
+        self.assertEqual(nxt, datetime(2026, 12, 8, 4, 15, tzinfo=tz))
+
+    def test_multiple_times(self):
+        tz = timezone.utc
+        now = datetime(2026, 12, 7, 10, 0, tzinfo=tz)
+        nxt = next_run_after(now, ["04:15", "22:30"], tz)
+        self.assertEqual(nxt, datetime(2026, 12, 7, 22, 30, tzinfo=tz))
+
+
+if __name__ == "__main__":
+    unittest.main()

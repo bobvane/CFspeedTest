@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "schedule": {
+    "enabled": true,
+    "times": [
+      "04:15"
+    ],
+    "timezone": "Asia/Shanghai",
+    "run_on_start": true
+  },
+  "scan": {
+    "ip_version": "ipv4",
+    "top_n": 10,
+    "url": "https://cf.xiu2.xyz/url",
+    "candidate_file": "",
+    "timeout_minutes": 90,
+    "cfst_args": [
+      "-n", "100",
+      "-t", "4",
+      "-dn", "10",
+      "-dt", "8",
+      "-tl", "300",
+      "-tlr", "0.1",
+      "-p", "10"
+    ],
+    "min_speed_mbs": 0,
+    "max_latency_ms": null,
+    "max_loss_rate": null
+  },
+  "storage": {
+    "retain_days": 30,
+    "keep_runs": 0
+  },
+  "web": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 8080,
+    "token": ""
+  },
+  "notify": {
+    "enabled": false,
+    "type": "telegram",
+    "telegram": {
+      "bot_token": "",
+      "chat_id": ""
+    },
+    "webhook": {
+      "url": ""
+    },
+    "pushplus": {
+      "token": ""
+    },
+    "serverchan": {
+      "sendkey": ""
+    }
+  },
+  "dns": {
+    "enabled": false,
+    "provider": "cloudflare",
+    "api_token": "",
+    "api_token_env": "CF_API_TOKEN",
+    "zone_id": "",
+    "zone_name": "",
+    "record_name": "",
+    "record_type": "",
+    "ttl": 60,
+    "proxied": false,
+    "count": 3,
+    "dry_run": false
+  }
+}

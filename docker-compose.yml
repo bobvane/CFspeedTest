@@ -1,0 +1,37 @@
+services:
+  cfip:
+    build:
+      context: .
+      args:
+        CFST_VERSION: "2.3.5"
+        # 国内构建 GitHub 慢/失败时，取消下一行注释并改成可用加速地址：
+        # CFST_TARBALL_URL: "https://ghfast.top/https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.3.5/cfst_linux_amd64.tar.gz"
+    image: cfip-nas:latest
+    # 使用 Actions 推送好的镜像时，注释掉上面的 build: 和 image:，
+    # 改用下面这行（仓库名固定为 cfspeedtest）：
+    # image: <DOCKERHUB_USERNAME>/cfspeedtest:latest
+    container_name: cfip-nas
+    restart: unless-stopped
+    # 推荐 host 网络：更接近 NAS 真实出口，IPv6 也更容易通。
+    # 若 NAS 上 8080 端口被占用，改 config.json 里的 web.port。
+    network_mode: host
+    environment:
+      TZ: Asia/Shanghai
+      # 群晖等 NAS 建议填宿主机用户 UID/GID，避免 data 目录权限问题：
+      # PUID: "1026"
+      # PGID: "100"
+      # 启用 DNS 自动更新时，也可以把 Token 放在环境变量里，配置文件留空：
+      # CF_API_TOKEN: "your-cloudflare-api-token"
+      # Web 手动测速接口的访问口令（可选）：
+      # CFIP_WEB_TOKEN: "change-me"
+    volumes:
+      - ./data:/data
+    # 如果不用 host 网络，删除 network_mode 并改用端口映射：
+    # ports:
+    #   - "8080:8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    stop_grace_period: 15s
