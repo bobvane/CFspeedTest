@@ -242,7 +242,7 @@ tag 推送后，`docker` 工作流会：
 - `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
-当前版本：`v0.1.1`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+当前版本：`v0.1.2`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ### 5.6 上游 CFST 版本自动检查
 
@@ -293,6 +293,7 @@ tag 推送后，`docker` 工作流会：
   "ip_version": "ipv4",
   "top_n": 10,
   "url": "https://cf.xiu2.xyz/url",
+  "cfcolo": "",
   "candidate_file": "",
   "timeout_minutes": 90,
   "cfst_args": ["-n", "100", "-t", "4", "-dn", "10", "-dt", "8",
@@ -308,6 +309,7 @@ tag 推送后，`docker` 工作流会：
 | `ip_version` | `ipv4` | `ipv4` / `ipv6` / `both`；`both` 会顺序跑两轮 |
 | `top_n` | `10` | 最终保留的 IP 数量（1~50） |
 | `url` | `https://cf.xiu2.xyz/url` | CFST 的 `-url`。**建议换成自建地址**，见第 9 节 |
+| `cfcolo` | 空 | 只保留指定 Cloudflare 边缘地区，例如 `HKG,NRT,SIN`。设置后会自动使用 HTTPing，见 10.1 节 |
 | `candidate_file` | 空 | 自定义 IP 段文件；为空时用镜像内置的 `ip.txt` / `ipv6.txt`。相对路径以 `data/` 为基准，会自动筛出 IPv4 或 IPv6 行 |
 | `timeout_minutes` | `90` | 单轮超时，超时会终止 CFST |
 | `cfst_args` | 见上 | 原样传给 CFST，常用参数见 [CFST 文档](https://github.com/XIU2/CloudflareSpeedTest#-%E8%BF%9B%E9%98%B6%E4%BD%BF%E7%94%A8) |
@@ -500,6 +502,43 @@ CFST 默认地址是 `https://cf.xiu2.xyz/url`，作者也说明**不保证长�
 8. 定时时间建议放在凌晨或低峰，例如 `04:15`；避免与 NAS 备份、下载任务重叠。
 
 > 同一运营商不同省份、不同小区、甚至不同时段的出口路由都可能不同，所以「别人测出来的神 IP」不一定适合你。每天在本机实测才是这个项目的核心价值。
+
+### 10.1 按 Cloudflare 边缘地区筛选（cfcolo）
+
+结果里的 `地区码`（例如 `HKG`）是 **Cloudflare 边缘机房**，不是 IP 的注册地。你看到全是 HKG，说明当前网络访问这些优选 IP 时被调度到了香港边缘，这是正常结果，不代表测速有问题。
+
+如果只想保留某些边缘地区，在 `data/config.json` 中设置：
+
+```json
+"scan": {
+  "cfcolo": "HKG,NRT,SIN",
+  ...
+}
+```
+
+设置后项目会自动：
+
+1. 给 CFST 加上 `-httping`（`-cfcolo` 只在 HTTPing 模式下生效）；
+2. 加上 `-cfcolo HKG,NRT,SIN`；
+3. 只保留响应头里地区码匹配的 IP。
+
+常用 Cloudflare IATA 地区码：
+
+| 代码 | 地区 | 代码 | 地区 |
+| --- | --- | --- | --- |
+| `HKG` | 香港 | `NRT` | 东京 |
+| `KIX` | 大阪 | `ICN` | 首尔 |
+| `SIN` | 新加坡 | `LAX` | 洛杉矶 |
+| `SJC` | 圣何塞 | `SEA` | 西雅图 |
+| `SFO` | 旧金山 | `FRA` | 法兰克福 |
+| `MAD` | 马德里 | `TPE` | 台北 |
+
+注意事项：
+
+- 地区过滤是**限制候选**，不是保证更快。HKG 对中国移动通常延迟较低，但如果想比较 NRT/SIN/LAX，建议分别设置单个地区各跑一轮，看实际延迟和下载速度。
+- HTTPing 比 TCPing 更接近「网络扫描」，建议把 `cfst_args` 里的 `-n` 降到 `30~50`，不要缩短定时周期。
+- `-cfcolo` 的地区码含义取决于 CDN；本项目主要面向 Cloudflare，其他 CDN 请参考 CFST 上游说明。
+- 想恢复「不限地区、选全局最快」，把 `cfcolo` 设为空字符串即可。
 
 ---
 

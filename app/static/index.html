@@ -384,6 +384,7 @@ function renderStatus() {
   const s = state.status;
   if (!s) return;
   document.getElementById('version-badge').textContent = 'v' + (s.version || '-');
+  const coloText = s.cfcolo ? ` · 地区过滤：${s.cfcolo}` : '';
 
   if (s.status === 'scanning') {
     setStatusBadge('run', '测速中');
@@ -393,8 +394,8 @@ function renderStatus() {
     const started = s.started_at ? new Date(s.started_at).getTime() : null;
     const elapsed = started ? Math.max(0, Math.round((Date.now() - started) / 1000)) : null;
     document.getElementById('stat-detail').textContent = elapsed != null
-      ? `已运行 ${fmtDuration(elapsed)} · 触发：${triggerLabel(s.trigger)}`
-      : `触发：${triggerLabel(s.trigger)}`;
+      ? `已运行 ${fmtDuration(elapsed)} · 触发：${triggerLabel(s.trigger)}${coloText}`
+      : `触发：${triggerLabel(s.trigger)}${coloText}`;
     document.getElementById('scan-btn').disabled = true;
     const scanButton = document.getElementById('scan-btn');
     if (scanButton.dataset.mode !== 'scanning') {
@@ -407,7 +408,7 @@ function renderStatus() {
     document.getElementById('stat-status').textContent = hasError ? '上次任务异常' : '空闲';
     document.getElementById('stat-detail').textContent = s.last_error
       ? String(s.last_error).slice(0, 120)
-      : (s.queue_size ? `队列中有 ${s.queue_size} 个任务` : '等待下一次任务');
+      : (s.queue_size ? `队列中有 ${s.queue_size} 个任务${coloText}` : `等待下一次任务${coloText}`);
     const scanButton = document.getElementById('scan-btn');
     scanButton.disabled = false;
     if (scanButton.dataset.mode !== 'idle') {

@@ -179,6 +179,12 @@ class Scanner:
     def _build_command(self, scan_cfg: dict[str, Any], candidate_name: str) -> list[str]:
         cmd = list(self.cfst_cmd)
         cmd.extend(scan_cfg["cfst_args"])
+        cfcolo = str(scan_cfg.get("cfcolo") or "").strip()
+        # -cfcolo 只在 HTTPing 模式下生效；用户配置了地区时自动切换。
+        if "-httping" not in cmd and ("-cfcolo" in cmd or cfcolo):
+            cmd.append("-httping")
+        if cfcolo:
+            cmd.extend(["-cfcolo", cfcolo])
         # 放在最后，确保容器自己控制输入输出文件，避免用户参数写错位置。
         cmd.extend(["-f", candidate_name, "-o", "result.csv"])
         if scan_cfg.get("url"):

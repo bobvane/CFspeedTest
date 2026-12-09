@@ -270,6 +270,7 @@ class Service:
             status["schedule_enabled"] = self.cfg["schedule"]["enabled"]
             status["schedule_times"] = list(self.cfg["schedule"]["times"])
             status["ip_version"] = self.cfg["scan"]["ip_version"]
+            status["cfcolo"] = self.cfg["scan"].get("cfcolo") or ""
             status["web_token_required"] = bool(self.cfg["web"]["token"])
         return status
 

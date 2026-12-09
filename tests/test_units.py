@@ -16,7 +16,11 @@ class ConfigTests(unittest.TestCase):
                 DEFAULTS,
                 {
                     "schedule": {"times": ["4:15", "25:00", "bad"]},
-                    "scan": {"ip_version": "v6", "cfst_args": "-n 10 -t 2"},
+                    "scan": {
+                        "ip_version": "v6",
+                        "cfst_args": "-n 10 -t 2",
+                        "cfcolo": ["hkg", "nrt"],
+                    },
                     "web": {"port": "70000"},
                 },
             )
@@ -24,6 +28,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg["schedule"]["times"], ["04:15"])
         self.assertEqual(cfg["scan"]["ip_version"], "ipv4")
         self.assertEqual(cfg["scan"]["cfst_args"], ["-n", "10", "-t", "2"])
+        self.assertEqual(cfg["scan"]["cfcolo"], "HKG,NRT")
         self.assertEqual(cfg["web"]["port"], 65535)
 
     def test_invalid_numbers_fall_back(self):

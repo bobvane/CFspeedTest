@@ -12,6 +12,7 @@
     "ip_version": "ipv4",
     "top_n": 10,
     "url": "https://cf.xiu2.xyz/url",
+    "cfcolo": "",
     "candidate_file": "",
     "timeout_minutes": 90,
     "cfst_args": [

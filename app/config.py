@@ -25,6 +25,7 @@ DEFAULTS: dict[str, Any] = {
         "ip_version": "ipv4",
         "top_n": 10,
         "url": "https://cf.xiu2.xyz/url",
+        "cfcolo": "",
         "candidate_file": "",
         "timeout_minutes": 90,
         "cfst_args": [
@@ -120,6 +121,15 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
         args = list(DEFAULTS["scan"]["cfst_args"])
     scan["cfst_args"] = [str(item) for item in args]
     scan["url"] = str(scan.get("url") or "")
+    cfcolo = scan.get("cfcolo", "")
+    if isinstance(cfcolo, list):
+        cfcolo = ",".join(str(item) for item in cfcolo)
+    codes = [
+        part.strip().upper()
+        for part in re.split(r"[,\s]+", str(cfcolo or ""))
+        if part.strip()
+    ]
+    scan["cfcolo"] = ",".join(dict.fromkeys(codes))
     scan["candidate_file"] = str(scan.get("candidate_file") or "")
     for key in ("min_speed_mbs", "max_latency_ms", "max_loss_rate"):
         value = scan.get(key)

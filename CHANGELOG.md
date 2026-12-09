@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.2 — 2026-12-09
+
+- 新增 `scan.cfcolo` 配置，可按 Cloudflare 边缘地区（如 HKG、NRT、SIN、LAX）筛选 IP。
+- 设置 `cfcolo` 后自动启用 HTTPing 和 `-cfcolo` 参数。
+- Web 状态区显示当前地区过滤配置。
+- README 增加地区码说明和调参建议。
+
 ## v0.1.1 — 2026-12-09
 
 - 新增每周上游 CFST 版本检查工作流，发现新版本时自动创建 PR。

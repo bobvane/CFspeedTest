@@ -145,6 +145,14 @@ class ScannerTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertEqual(generated, "2606:4700::/32\n")
 
+    def test_cfcolo_adds_httping(self):
+        cfg = make_config(ip_version="ipv4", cfcolo="HKG,NRT")
+        scanner = self.scanner(cfg)
+        cmd = scanner._build_command(cfg["scan"], "ip.txt")
+        self.assertIn("-httping", cmd)
+        index = cmd.index("-cfcolo")
+        self.assertEqual(cmd[index + 1], "HKG,NRT")
+
     def test_failure_is_reported(self):
         cfg = make_config(ip_version="ipv4")
         with mock.patch.dict(os.environ, {"FAKE_CFST_FAIL": "1"}):
