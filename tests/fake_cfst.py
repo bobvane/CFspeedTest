@@ -13,11 +13,14 @@ def main() -> int:
     args = sys.argv[1:]
     ip_file = "ip.txt"
     output = "result.csv"
+    cfcolo = ""
     for index, value in enumerate(args):
         if value == "-f" and index + 1 < len(args):
             ip_file = args[index + 1]
         elif value == "-o" and index + 1 < len(args):
             output = args[index + 1]
+        elif value == "-cfcolo" and index + 1 < len(args):
+            cfcolo = args[index + 1]
 
     print("CloudflareSpeedTest v2.3.5（假二进制）")
     print(f"读取候选文件：{ip_file}")
@@ -33,7 +36,15 @@ def main() -> int:
         return 2
 
     version = "ipv6" if "6" in Path(ip_file).name else "ipv4"
-    if version == "ipv4":
+    if cfcolo:
+        code = cfcolo.split(",")[0]
+        base = {"HKG": 10, "NRT": 20, "KIX": 21, "SIN": 30, "LAX": 40}.get(code, 50)
+        rows = [
+            [f"104.16.{base}.1", "4", "4", "0.00", "30.00", "40.00", code],
+            [f"104.16.{base}.2", "4", "4", "0.00", "35.00", "20.00", code],
+            [f"104.16.{base}.3", "4", "4", "0.00", "40.00", "10.00", code],
+        ]
+    elif version == "ipv4":
         rows = [
             ["104.16.1.1", "4", "4", "0.00", "25.00", "30.50", "HKG"],
             ["104.16.1.2", "4", "4", "0.00", "30.00", "50.00", "HKG"],

@@ -77,6 +77,32 @@
   .v.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
   .toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 20px; }
+  .settings-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
+  .settings-row label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+  .settings-row input[type="radio"] { accent-color: var(--accent); }
+  .settings-row select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 10px; font-size: 13.5px;
+  }
+  .region-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px; }
+  .chip {
+    cursor: pointer; border: 1px solid var(--line); background: #0b1526;
+    color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: 12.5px;
+    transition: .15s ease; user-select: none;
+  }
+  .chip:hover { border-color: #35507a; color: var(--text); }
+  .chip.active {
+    border-color: rgba(56, 189, 248, .65); background: rgba(56, 189, 248, .13);
+    color: var(--accent);
+  }
+  .chip.disabled { opacity: .35; cursor: not-allowed; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .group-head {
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+    margin: 16px 0 8px; padding-top: 12px; border-top: 1px solid rgba(34, 48, 75, .65);
+  }
+  .group-head h3 { margin: 0; font-size: 14px; font-weight: 650; }
+  .region-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
   button, .btn {
     appearance: none; cursor: pointer; border-radius: 10px;
     border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
@@ -222,6 +248,34 @@
     <a class="btn ghost" href="/files/latest.json" target="_blank" rel="noopener">latest.json</a>
   </div>
 
+  <section class="panel" id="settings-panel">
+    <div class="panel-head">
+      <h2>测速地区</h2>
+      <span class="tag" id="settings-summary">加载中…</span>
+      <div class="links">
+        <button class="primary" id="settings-save" onclick="saveSettings()">保存并测速</button>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="settings-row">
+        <label><input type="radio" name="region-mode" value="all" onchange="onRegionModeChange()"> 全部地区</label>
+        <label><input type="radio" name="region-mode" value="selected" onchange="onRegionModeChange()"> 指定地区</label>
+        <span class="hint" id="region-mode-hint">全部地区：不限制地区，只保留总数 N 个 IP</span>
+      </div>
+      <div class="region-chips" id="region-chips"></div>
+      <div class="settings-row">
+        <label>保留数量
+          <select id="region-count" onchange="onRegionCountChange(this.value)">
+            <option value="10">10 个</option>
+            <option value="20">20 个</option>
+            <option value="30">30 个</option>
+          </select>
+        </label>
+        <span class="hint">指定地区模式：每个地区各保留 N 个；全部地区模式：总共保留 N 个</span>
+      </div>
+    </div>
+  </section>
+
   <div id="global-notice"></div>
 
   <section class="panel">
@@ -280,6 +334,10 @@ const state = {
   status: null,
   latest: null,
   history: [],
+  settings: null,
+  draft: null,
+  selectedRegions: new Set(),
+  settingsDirty: false,
   timer: null,
   token: localStorage.getItem('cfip_token') || '',
   logOpen: false,
@@ -345,14 +403,156 @@ async function api(path, options = {}) {
   return { response, data };
 }
 
+async function postWithToken(path, body) {
+  const options = { method: 'POST' };
+  if (body !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
+  }
+  let result = await api(path, options);
+  if (result.response.status === 403) {
+    const token = prompt('请输入 Web Token（web.token）');
+    if (token) {
+      state.token = token.trim();
+      localStorage.setItem('cfip_token', state.token);
+      result = await api(path, options);
+    }
+  }
+  return result;
+}
+
+function applySettingsData(data, force = false) {
+  if (!data || !Array.isArray(data.region_groups)) return;
+  state.settings = data;
+  if (force || !state.settingsDirty || !state.draft) {
+    state.draft = {
+      region_mode: data.region_mode || 'all',
+      regions: [...(data.regions || [])],
+      per_region_top_n: Number(data.per_region_top_n || 10),
+    };
+    state.selectedRegions = new Set(state.draft.regions);
+    state.settingsDirty = false;
+  }
+  renderSettings();
+}
+
+function renderSettings() {
+  const draft = state.draft;
+  const settings = state.settings;
+  if (!draft || !settings) {
+    document.getElementById('settings-summary').textContent = '加载中…';
+    return;
+  }
+  const scanning = !!(state.status && state.status.status === 'scanning');
+  document.querySelectorAll('input[name="region-mode"]').forEach(el => {
+    el.checked = el.value === draft.region_mode;
+    el.disabled = scanning;
+  });
+
+  const selectedMode = draft.region_mode === 'selected';
+  const chips = document.getElementById('region-chips');
+  chips.innerHTML = (settings.region_groups || []).map(group => {
+    const active = state.selectedRegions.has(group.id);
+    const classes = ['chip', active ? 'active' : '', (selectedMode && !scanning) ? '' : 'disabled'].join(' ');
+    return `<button type="button" class="${classes}" onclick="toggleRegion('${esc(group.id)}')" ${(selectedMode && !scanning) ? '' : 'disabled'}>${esc(group.name)} <span style="opacity:.55">${esc((group.colos || []).join('/'))}</span></button>`;
+  }).join('');
+
+  const count = Number(draft.per_region_top_n || 10);
+  const select = document.getElementById('region-count');
+  if (![...select.options].some(option => Number(option.value) === count)) {
+    const option = document.createElement('option');
+    option.value = String(count);
+    option.textContent = `${count} 个`;
+    select.appendChild(option);
+  }
+  select.value = String(count);
+  select.disabled = scanning;
+
+  const selectedNames = (settings.region_groups || [])
+    .filter(group => state.selectedRegions.has(group.id))
+    .map(group => group.name);
+  const summary = selectedMode
+    ? `指定 ${selectedNames.length} 个地区 · 每地区 ${count} 个`
+    : `全部地区 · 共 ${count} 个`;
+  document.getElementById('settings-summary').textContent =
+    summary + (state.settingsDirty ? ' · 未保存' : '');
+  document.getElementById('region-mode-hint').textContent = selectedMode
+    ? (selectedNames.length > 5
+        ? `已选择 ${selectedNames.length} 个地区，预计耗时较长；建议先选 2~3 个对比`
+        : '每个选中的地区各扫描一轮，各保留 N 个 IP')
+    : '不限制地区，只保留总数 N 个 IP';
+  document.getElementById('settings-save').disabled = scanning;
+}
+
+function onRegionModeChange() {
+  if (!state.draft) return;
+  const checked = document.querySelector('input[name="region-mode"]:checked');
+  state.draft.region_mode = checked ? checked.value : 'all';
+  state.settingsDirty = true;
+  renderSettings();
+}
+
+function onRegionCountChange(value) {
+  if (!state.draft) return;
+  state.draft.per_region_top_n = Number(value);
+  state.settingsDirty = true;
+  renderSettings();
+}
+
+function toggleRegion(id) {
+  if (!state.draft || state.draft.region_mode !== 'selected') return;
+  if (state.status && state.status.status === 'scanning') return;
+  if (state.selectedRegions.has(id)) {
+    state.selectedRegions.delete(id);
+  } else {
+    state.selectedRegions.add(id);
+  }
+  state.draft.regions = [...state.selectedRegions];
+  state.settingsDirty = true;
+  renderSettings();
+}
+
+async function saveSettings() {
+  if (!state.draft) return;
+  if (state.status && state.status.status === 'scanning') {
+    toast('测速中，请结束或等待完成后再保存');
+    return;
+  }
+  if (state.draft.region_mode === 'selected' && state.selectedRegions.size === 0) {
+    toast('指定地区模式至少选择一个地区');
+    return;
+  }
+  const button = document.getElementById('settings-save');
+  button.disabled = true;
+  try {
+    const result = await postWithToken('/api/settings', {
+      region_mode: state.draft.region_mode,
+      regions: [...state.selectedRegions],
+      per_region_top_n: state.draft.per_region_top_n,
+    });
+    if (!result.response.ok) {
+      toast((result.data && result.data.error) || `保存失败（${result.response.status}）`);
+      button.disabled = false;
+      return;
+    }
+    applySettingsData(result.data, true);
+    toast('设置已保存，开始测速');
+    await triggerScan();
+  } catch (error) {
+    toast('保存失败：' + error.message);
+    button.disabled = false;
+  }
+}
+
 async function refresh(showToast = false) {
   try {
-    const [statusRes, latestRes, historyRes] = await Promise.all([
-      api('/api/status'), api('/api/latest'), api('/api/history')
+    const [statusRes, latestRes, historyRes, settingsRes] = await Promise.all([
+      api('/api/status'), api('/api/latest'), api('/api/history'), api('/api/settings')
     ]);
     if (statusRes.response.ok) state.status = statusRes.data;
     if (latestRes.response.ok) state.latest = latestRes.data;
     if (historyRes.response.ok && historyRes.data) state.history = historyRes.data.items || [];
+    if (settingsRes.response.ok && settingsRes.data) applySettingsData(settingsRes.data);
     render();
     if (showToast) toast('已刷新');
   } catch (error) {
@@ -376,6 +576,7 @@ function setStatusBadge(kind, text) {
 
 function render() {
   renderStatus();
+  renderSettings();
   renderLatest();
   renderHistory();
 }
@@ -384,18 +585,32 @@ function renderStatus() {
   const s = state.status;
   if (!s) return;
   document.getElementById('version-badge').textContent = 'v' + (s.version || '-');
-  const coloText = s.cfcolo ? ` · 地区过滤：${s.cfcolo}` : '';
+  const cfg = state.draft || state.settings;
+  let regionText = '';
+  if (cfg) {
+    if (cfg.region_mode === 'selected') {
+      const names = ((state.settings && state.settings.region_groups) || [])
+        .filter(group => state.selectedRegions.has(group.id))
+        .map(group => group.name);
+      regionText = ` · 指定 ${names.length} 个地区 · 每地区 ${cfg.per_region_top_n} 个`;
+    } else {
+      regionText = ` · 全部地区 · 共 ${cfg.per_region_top_n} 个`;
+    }
+  }
+  if (s.cfcolo && (!cfg || cfg.region_mode === 'all')) {
+    regionText += ` · 自定义 ${s.cfcolo}`;
+  }
 
   if (s.status === 'scanning') {
     setStatusBadge('run', '测速中');
     document.getElementById('stat-status').textContent = s.current_version
-      ? `正在测 ${s.current_version.toUpperCase()}`
+      ? `正在测 ${s.current_version.toUpperCase()}${s.current_region ? ' · ' + s.current_region : ''}`
       : '准备中';
     const started = s.started_at ? new Date(s.started_at).getTime() : null;
     const elapsed = started ? Math.max(0, Math.round((Date.now() - started) / 1000)) : null;
     document.getElementById('stat-detail').textContent = elapsed != null
-      ? `已运行 ${fmtDuration(elapsed)} · 触发：${triggerLabel(s.trigger)}${coloText}`
-      : `触发：${triggerLabel(s.trigger)}${coloText}`;
+      ? `已运行 ${fmtDuration(elapsed)} · 触发：${triggerLabel(s.trigger)}${regionText}`
+      : `触发：${triggerLabel(s.trigger)}${regionText}`;
     document.getElementById('scan-btn').disabled = true;
     const scanButton = document.getElementById('scan-btn');
     if (scanButton.dataset.mode !== 'scanning') {
@@ -408,7 +623,7 @@ function renderStatus() {
     document.getElementById('stat-status').textContent = hasError ? '上次任务异常' : '空闲';
     document.getElementById('stat-detail').textContent = s.last_error
       ? String(s.last_error).slice(0, 120)
-      : (s.queue_size ? `队列中有 ${s.queue_size} 个任务${coloText}` : `等待下一次任务${coloText}`);
+      : (s.queue_size ? `队列中有 ${s.queue_size} 个任务${regionText}` : `等待下一次任务${regionText}`);
     const scanButton = document.getElementById('scan-btn');
     scanButton.disabled = false;
     if (scanButton.dataset.mode !== 'idle') {
@@ -430,9 +645,10 @@ function renderStatus() {
       `触发：${triggerLabel(latest.trigger)} · ${latest.run_id || ''}`;
     const v4 = ((latest.versions || {}).ipv4 || {}).best || [];
     const v6 = ((latest.versions || {}).ipv6 || {}).best || [];
+    const groups = (latest.config && latest.config.groups) || [];
     document.getElementById('stat-count').textContent = `${v4.length} / ${v6.length}`;
     document.getElementById('stat-duration').textContent =
-      `IPv4 / IPv6 · 用时 ${fmtDuration(latest.duration_seconds)}`;
+      `${groups.length > 1 ? groups.length + ' 个地区 · ' : ''}IPv4 / IPv6 · 用时 ${fmtDuration(latest.duration_seconds)}`;
     document.getElementById('latest-run').textContent = latest.run_id || '-';
   } else {
     document.getElementById('stat-last').textContent = '-';
@@ -443,13 +659,32 @@ function renderStatus() {
   }
 
   const notice = document.getElementById('global-notice');
-  if (latest && latest.ok === false) {
+  if (latest && latest.ok === false && latest.versions) {
     notice.innerHTML = `<div class="notice err-notice">最近一轮没有可用结果：${esc(latest.error || '未知原因')}。可查看运行日志或放宽过滤条件。</div>`;
   } else if (s.web_token_required && !state.token) {
     notice.innerHTML = '<div class="notice">服务已启用 Web Token。点击「立即测速」时会提示输入。</div>';
   } else {
     notice.innerHTML = '';
   }
+}
+
+function renderBestTable(best) {
+  if (!best.length) {
+    return '<div class="empty">本轮没有满足条件的 IP。</div>';
+  }
+  const rows = best.map((row, index) => {
+    const cls = index === 0 ? ' class="best-row"' : '';
+    return `<tr${cls}>
+      <td class="rank">${index + 1}</td>
+      <td class="ip">${esc(row.ip)}</td>
+      <td class="lat">${Number(row.latency_ms).toFixed(0)} ms</td>
+      <td>${(Number(row.loss) * 100).toFixed(1)}%</td>
+      <td class="speed">${Number(row.speed_mbs).toFixed(2)} MB/s</td>
+      <td class="colo">${esc(row.colo || 'N/A')}</td>
+      <td><button class="copy" onclick="copyText('${esc(row.ip)}')">复制</button></td>
+    </tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table><thead><tr><th>#</th><th>IP 地址</th><th>平均延迟</th><th>丢包率</th><th>下载速度</th><th>地区</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function renderLatest() {
@@ -479,43 +714,53 @@ function renderLatest() {
     const info = (latest.versions || {})[version];
     if (!info) continue;
     const best = info.best || [];
+    const groups = (info.groups && info.groups.length)
+      ? info.groups
+      : [{
+          id: 'all', name: '全部地区', colos: [], best,
+          ok: info.ok, error: info.error, warning: info.warning,
+          total_rows: info.total_rows,
+        }];
     const label = version === 'ipv4' ? 'IPv4' : 'IPv6';
     const tagClass = version === 'ipv4' ? 'v4' : 'v6';
+    const multiGroup = groups.length > 1;
     parts.push(`<div style="margin-top:14px">
       <div class="panel-head" style="padding:0 0 9px;border:0;background:transparent">
         <h2>${label}</h2>
         <span class="tag ${tagClass}">${info.ok ? '成功' : '失败'}</span>
         <span class="tag">可用 ${best.length} 个</span>
+        ${multiGroup ? `<span class="tag">${groups.length} 个地区</span>` : ''}
         <span class="tag">候选结果 ${info.total_rows || 0} 行</span>
         <div class="links">
-          <a class="btn ghost" href="/files/best-${version}.txt" target="_blank" rel="noopener">下载 IP 列表</a>
+          <a class="btn ghost" href="/files/best-${version}.txt" target="_blank" rel="noopener">下载全部</a>
+          <a class="btn ghost" href="/files/result-${version}.csv" target="_blank" rel="noopener">CSV</a>
           <button class="ghost" onclick="copyAll('${version}')">复制全部</button>
         </div>
       </div>`);
 
-    if (info.error) {
-      parts.push(`<div class="notice err-notice">${esc(info.error)}</div>`);
-    }
-    if (info.warning) {
-      parts.push(`<div class="notice">${esc(info.warning)}</div>`);
-    }
-    if (best.length) {
-      parts.push('<div class="table-wrap"><table><thead><tr><th>#</th><th>IP 地址</th><th>平均延迟</th><th>丢包率</th><th>下载速度</th><th>地区</th><th></th></tr></thead><tbody>');
-      best.forEach((row, index) => {
-        const cls = index === 0 ? ' class="best-row"' : '';
-        parts.push(`<tr${cls}>
-          <td class="rank">${index + 1}</td>
-          <td class="ip">${esc(row.ip)}</td>
-          <td class="lat">${Number(row.latency_ms).toFixed(0)} ms</td>
-          <td>${(Number(row.loss) * 100).toFixed(1)}%</td>
-          <td class="speed">${Number(row.speed_mbs).toFixed(2)} MB/s</td>
-          <td class="colo">${esc(row.colo || 'N/A')}</td>
-          <td><button class="copy" onclick="copyText('${esc(row.ip)}')">复制</button></td>
-        </tr>`);
-      });
-      parts.push('</tbody></table></div>');
-    } else {
-      parts.push('<div class="empty">本轮没有满足条件的 IP。</div>');
+    for (const group of groups) {
+      if (multiGroup) {
+        const colos = (group.colos || []).join(' / ');
+        parts.push(`<div class="group-head">
+          <h3>${esc(group.name)}</h3>
+          ${colos ? `<span class="region-tag">${esc(colos)}</span>` : ''}
+          <span class="tag ${group.ok ? 'ok' : 'bad'}">${group.ok ? '成功' : '失败'}</span>
+          <span class="tag">可用 ${(group.best || []).length} 个</span>
+          <span class="tag">候选 ${group.total_rows || 0} 行</span>
+          <div class="links">
+            <a class="btn ghost" href="/files/best-${version}-${esc(group.id)}.txt" target="_blank" rel="noopener">下载该地区</a>
+            <a class="btn ghost" href="/files/result-${version}-${esc(group.id)}.csv" target="_blank" rel="noopener">CSV</a>
+            <button class="ghost" onclick="copyAll('${version}','${esc(group.id)}')">复制该地区</button>
+          </div>
+        </div>`);
+      }
+      if (group.error) {
+        parts.push(`<div class="notice err-notice">${esc(group.error)}</div>`);
+      }
+      if (group.warning) {
+        parts.push(`<div class="notice">${esc(group.warning)}</div>`);
+      }
+      parts.push(renderBestTable(group.best || []));
     }
     parts.push('</div>');
   }
@@ -548,15 +793,7 @@ async function triggerScan() {
   const button = document.getElementById('scan-btn');
   button.disabled = true;
   try {
-    let result = await api('/api/scan', { method: 'POST' });
-    if (result.response.status === 403) {
-      const token = prompt('请输入 Web Token（web.token）');
-      if (token) {
-        state.token = token.trim();
-        localStorage.setItem('cfip_token', state.token);
-        result = await api('/api/scan', { method: 'POST' });
-      }
-    }
+    const result = await postWithToken('/api/scan');
     if (result.response.ok) {
       toast('已加入测速队列');
       await refresh(false);
@@ -579,10 +816,19 @@ async function copyText(text) {
   }
 }
 
-function copyAll(version) {
+function copyAll(version, groupId) {
   const info = ((state.latest || {}).versions || {})[version] || {};
-  const text = (info.best || []).map(row => row.ip).join('\n');
-  if (text) copyText(text);
+  let best = info.best || [];
+  if (groupId) {
+    const group = (info.groups || []).find(item => item.id === groupId);
+    best = group ? (group.best || []) : [];
+  }
+  const text = best.map(row => row.ip).join('\n');
+  if (text) {
+    copyText(text);
+  } else {
+    toast('没有可复制的 IP');
+  }
 }
 
 function toggleLog() {

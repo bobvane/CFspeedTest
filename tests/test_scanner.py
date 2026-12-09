@@ -12,6 +12,7 @@ from unittest import mock
 
 from app.config import DEFAULTS
 from app.main import next_run_after
+from app.regions import resolve_scan_groups
 from app.scanner import Scanner
 from app.storage import (
     load_latest,
@@ -141,17 +142,58 @@ class ScannerTests(unittest.TestCase):
         summary = self.scanner(cfg).run("manual")
         self.assertTrue(summary["ok"])
         generated = (
-            self.data_dir / "history" / summary["run_id"] / "ipv6" / "ipv6.txt"
+            self.data_dir / "history" / summary["run_id"] / "ipv6" / "all" / "ipv6.txt"
         ).read_text(encoding="utf-8")
         self.assertEqual(generated, "2606:4700::/32\n")
 
     def test_cfcolo_adds_httping(self):
         cfg = make_config(ip_version="ipv4", cfcolo="HKG,NRT")
         scanner = self.scanner(cfg)
-        cmd = scanner._build_command(cfg["scan"], "ip.txt")
+        group = resolve_scan_groups(cfg["scan"])[0]
+        cmd = scanner._build_command(cfg["scan"], "ip.txt", group, False)
         self.assertIn("-httping", cmd)
         index = cmd.index("-cfcolo")
         self.assertEqual(cmd[index + 1], "HKG,NRT")
+
+    def test_selected_regions_multi_pass(self):
+        cfg = make_config(
+            ip_version="ipv4",
+            region_mode="selected",
+            regions=["hongkong", "japan"],
+            per_region_top_n=2,
+            top_n=10,
+        )
+        summary = self.scanner(cfg).run("manual")
+        self.assertTrue(summary["ok"])
+        info = summary["versions"]["ipv4"]
+        self.assertEqual(len(info["groups"]), 2)
+        groups = {group["id"]: group for group in info["groups"]}
+        self.assertEqual(
+            [row["ip"] for row in groups["hongkong"]["best"]],
+            ["104.16.10.1", "104.16.10.2"],
+        )
+        self.assertEqual(
+            [row["ip"] for row in groups["japan"]["best"]],
+            ["104.16.20.1", "104.16.20.2"],
+        )
+        self.assertEqual(len(info["best"]), 4)
+        for group in info["groups"]:
+            command = group["command"]
+            self.assertIn("-httping", command)
+            self.assertEqual(command[command.index("-dn") + 1], "2")
+
+        run_dir = self.data_dir / "history" / summary["run_id"]
+        publish_run_summary(run_dir, summary)
+        publish_latest(self.data_dir, run_dir, summary)
+        latest = load_latest(self.data_dir)
+        self.assertEqual(len(latest["versions"]["ipv4"]["groups"]), 2)
+        self.assertEqual(
+            (self.data_dir / "latest" / "best-ipv4-hongkong.txt").read_text(encoding="utf-8"),
+            "104.16.10.1\n104.16.10.2\n",
+        )
+        self.assertTrue((self.data_dir / "latest" / "result-ipv4-japan.csv").exists())
+        combined = (self.data_dir / "latest" / "best.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(combined), 4)
 
     def test_failure_is_reported(self):
         cfg = make_config(ip_version="ipv4")
@@ -173,7 +215,7 @@ class ScannerTests(unittest.TestCase):
             summary = self.scanner(cfg).run("manual")
         info = summary["versions"]["ipv4"]
         self.assertTrue(info["ok"])
-        self.assertIn("仅按延迟排序", info["warning"])
+        self.assertIn("仅按延迟排序", info["groups"][0]["warning"])
         self.assertEqual(
             [row["ip"] for row in info["best"]],
             ["104.16.1.1", "104.16.1.2", "104.16.1.3"],

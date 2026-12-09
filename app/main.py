@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 import logging.handlers
 import os
@@ -17,6 +18,7 @@ from . import __version__
 from .config import load_config
 from .dnsupdate import update_dns
 from .notify import send as send_notify
+from .regions import GROUP_BY_ID, public_region_groups
 from .scanner import Scanner
 from .storage import (
     list_history,
@@ -24,6 +26,7 @@ from .storage import (
     prune_history,
     publish_latest,
     publish_run_summary,
+    write_json_atomic,
 )
 from .web import create_server
 
@@ -56,6 +59,7 @@ class Service:
             "trigger": None,
             "started_at": None,
             "current_version": None,
+            "current_region": None,
             "next_run": None,
             "last_error": None,
             "last_duration": None,
@@ -153,6 +157,7 @@ class Service:
                 trigger=trigger,
                 started_at=started.isoformat(timespec="seconds"),
                 current_version=None,
+                current_region=None,
                 last_error=None,
             )
             self.log_lines.clear()
@@ -164,6 +169,9 @@ class Service:
                     self.state["run_id"] = event.get("run_id")
                 elif kind == "version_start":
                     self.state["current_version"] = event.get("version")
+                elif kind == "group_start":
+                    self.state["current_version"] = event.get("version")
+                    self.state["current_region"] = event.get("name") or event.get("group")
                 elif kind == "log":
                     line = (event.get("line") or "").strip()
                     if line:
@@ -271,8 +279,81 @@ class Service:
             status["schedule_times"] = list(self.cfg["schedule"]["times"])
             status["ip_version"] = self.cfg["scan"]["ip_version"]
             status["cfcolo"] = self.cfg["scan"].get("cfcolo") or ""
+            status["region_mode"] = self.cfg["scan"].get("region_mode", "all")
+            status["regions"] = list(self.cfg["scan"].get("regions") or [])
+            status["per_region_top_n"] = self.cfg["scan"].get("per_region_top_n", 10)
             status["web_token_required"] = bool(self.cfg["web"]["token"])
         return status
+
+    def get_settings(self) -> dict[str, Any]:
+        with self.state_lock:
+            scan = self.cfg["scan"]
+            return {
+                "region_mode": scan.get("region_mode", "all"),
+                "regions": list(scan.get("regions") or []),
+                "per_region_top_n": scan.get("per_region_top_n", 10),
+                "top_n": scan.get("top_n", 10),
+                "cfcolo": scan.get("cfcolo") or "",
+                "region_groups": public_region_groups(),
+            }
+
+    def update_settings(self, payload: dict[str, Any]) -> tuple[bool, str | None]:
+        if not isinstance(payload, dict):
+            return False, "请求体必须是 JSON 对象"
+        with self.state_lock:
+            if self._active or self.state.get("status") == "scanning":
+                return False, "测速任务运行中，请等待完成后再保存设置"
+
+        mode = str(payload.get("region_mode") or "all").lower()
+        if mode not in ("all", "selected"):
+            return False, "region_mode 只支持 all / selected"
+
+        raw_regions = payload.get("regions", [])
+        if not isinstance(raw_regions, list):
+            return False, "regions 必须是数组"
+        regions: list[str] = []
+        for item in raw_regions:
+            group_id = str(item).strip()
+            if group_id in GROUP_BY_ID and group_id not in regions:
+                regions.append(group_id)
+        if mode == "selected" and not regions:
+            return False, "指定地区模式至少需要选择一个地区"
+
+        try:
+            count = int(payload.get("per_region_top_n", 10))
+        except (TypeError, ValueError):
+            return False, "每个地区保留数量必须是整数"
+        if not 1 <= count <= 50:
+            return False, "每个地区保留数量必须在 1~50 之间"
+
+        new_cfg = copy.deepcopy(self.cfg)
+        new_cfg["scan"]["region_mode"] = mode
+        new_cfg["scan"]["regions"] = regions
+        new_cfg["scan"]["per_region_top_n"] = count
+        # Web 设置以 region_mode/regions 为准，清掉手动 cfcolo，避免"全部地区"
+        # 仍然被旧的 -cfcolo 过滤。高级用户仍可直接编辑配置文件使用 cfcolo。
+        new_cfg["scan"]["cfcolo"] = ""
+        # 全部地区模式使用 top_n；指定地区模式每个地区使用 per_region_top_n。
+        # 这里同步成同一个数字，Web 上只有一个“保留数量”选择。
+        new_cfg["scan"]["top_n"] = count
+
+        config_path = Path(new_cfg.get("_config_path") or (self.data_dir / "config.json"))
+        serializable = {key: value for key, value in new_cfg.items() if not key.startswith("_")}
+        try:
+            write_json_atomic(config_path, serializable)
+        except OSError as exc:
+            return False, f"写入配置文件失败：{exc}"
+
+        with self.state_lock:
+            self.cfg = new_cfg
+            self.scanner.cfg = new_cfg
+        log.info(
+            "测速设置已更新：mode=%s regions=%s per_region_top_n=%d",
+            mode,
+            ",".join(regions) or "-",
+            count,
+        )
+        return True, None
 
     def get_latest(self) -> dict[str, Any] | None:
         with self.state_lock:

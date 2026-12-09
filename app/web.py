@@ -53,6 +53,8 @@ class CfipHandler(BaseHTTPRequestHandler):
             self._send_json({"items": service.get_history()})
         elif path == "/api/log":
             self._send_json({"lines": service.get_log_lines()})
+        elif path == "/api/settings":
+            self._send_json(service.get_settings())
         elif path.startswith("/files/"):
             self._serve_latest_file(path[len("/files/") :], query)
         else:
@@ -60,26 +62,67 @@ class CfipHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
-        self._discard_body()
-        if parsed.path != "/api/scan":
+        service = self.server.service
+        if parsed.path not in ("/api/scan", "/api/settings"):
+            self._discard_body()
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
             return
-        service = self.server.service
-        token = service.cfg["web"]["token"]
-        if token:
-            supplied = self.headers.get("X-Token", "").strip()
-            if not supplied:
-                query = urllib.parse.parse_qs(parsed.query)
-                supplied = (query.get("token") or [""])[0].strip()
-            if not hmac.compare_digest(token, supplied):
-                self._send_json({"ok": False, "error": "invalid token"}, HTTPStatus.FORBIDDEN)
+        if not self._token_ok(parsed):
+            self._discard_body()
+            self._send_json({"ok": False, "error": "invalid token"}, HTTPStatus.FORBIDDEN)
+            return
+
+        if parsed.path == "/api/settings":
+            try:
+                payload = self._read_json_body()
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
+            ok, error = service.update_settings(payload)
+            if not ok:
+                status = (
+                    HTTPStatus.CONFLICT if error and "运行中" in error else HTTPStatus.BAD_REQUEST
+                )
+                self._send_json({"ok": False, "error": error}, status)
+                return
+            self._send_json(service.get_settings())
+            return
+
+        self._discard_body()
         if service.request_scan("manual"):
             self._send_json({"ok": True, "queued": True}, HTTPStatus.ACCEPTED)
         else:
             self._send_json(
                 {"ok": False, "error": "已有测速任务在运行或排队中"}, HTTPStatus.CONFLICT
             )
+
+    def _token_ok(self, parsed: urllib.parse.SplitResult) -> bool:
+        token = self.server.service.cfg["web"]["token"]
+        if not token:
+            return True
+        supplied = self.headers.get("X-Token", "").strip()
+        if not supplied:
+            query = urllib.parse.parse_qs(parsed.query)
+            supplied = (query.get("token") or [""])[0].strip()
+        return hmac.compare_digest(token, supplied)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return {}
+        if length > 65_536:
+            raise ValueError("请求体过大")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ValueError("请求体不是有效 JSON") from exc
+        if not isinstance(data, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return data
 
     # ------------------------------------------------------------- 响应工具
 

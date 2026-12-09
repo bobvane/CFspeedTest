@@ -7,6 +7,7 @@ from unittest import mock
 from app.config import DEFAULTS, _deep_merge, _normalize
 from app.dnsupdate import _build_plan, update_dns
 from app.notify import build_message
+from app.regions import resolve_scan_groups
 
 
 class ConfigTests(unittest.TestCase):
@@ -20,6 +21,9 @@ class ConfigTests(unittest.TestCase):
                         "ip_version": "v6",
                         "cfst_args": "-n 10 -t 2",
                         "cfcolo": ["hkg", "nrt"],
+                        "region_mode": "selected",
+                        "regions": ["hongkong", "japan", "bad"],
+                        "per_region_top_n": 20,
                     },
                     "web": {"port": "70000"},
                 },
@@ -29,7 +33,19 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg["scan"]["ip_version"], "ipv4")
         self.assertEqual(cfg["scan"]["cfst_args"], ["-n", "10", "-t", "2"])
         self.assertEqual(cfg["scan"]["cfcolo"], "HKG,NRT")
+        self.assertEqual(cfg["scan"]["region_mode"], "selected")
+        self.assertEqual(cfg["scan"]["regions"], ["hongkong", "japan"])
+        self.assertEqual(cfg["scan"]["per_region_top_n"], 20)
         self.assertEqual(cfg["web"]["port"], 65535)
+
+    def test_selected_without_regions_falls_back_to_all(self):
+        cfg = _normalize(
+            _deep_merge(
+                DEFAULTS,
+                {"scan": {"region_mode": "selected", "regions": []}},
+            )
+        )
+        self.assertEqual(cfg["scan"]["region_mode"], "all")
 
     def test_invalid_numbers_fall_back(self):
         cfg = _normalize(
@@ -37,6 +53,26 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertEqual(cfg["scan"]["top_n"], 10)
         self.assertEqual(cfg["dns"]["count"], 10)
+
+
+class RegionTests(unittest.TestCase):
+    def test_all_mode(self):
+        groups = resolve_scan_groups({"region_mode": "all", "regions": [], "cfcolo": ""})
+        self.assertEqual([group["id"] for group in groups], ["all"])
+
+    def test_selected_mode(self):
+        groups = resolve_scan_groups(
+            {"region_mode": "selected", "regions": ["hongkong", "japan"], "cfcolo": ""}
+        )
+        self.assertEqual([group["id"] for group in groups], ["hongkong", "japan"])
+        self.assertEqual(groups[1]["colos"], ["NRT", "KIX"])
+
+    def test_legacy_cfcolo(self):
+        groups = resolve_scan_groups(
+            {"region_mode": "all", "regions": [], "cfcolo": "HKG,LAX"}
+        )
+        self.assertEqual(groups[0]["id"], "custom")
+        self.assertEqual(groups[0]["colos"], ["HKG", "LAX"])
 
 
 class DnsTests(unittest.TestCase):

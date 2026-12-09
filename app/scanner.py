@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import logging
 import os
 import re
@@ -12,6 +13,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any, Callable
 
+from .regions import resolve_scan_groups
 from .storage import parse_result_csv, select_best
 
 log = logging.getLogger(__name__)
@@ -23,7 +25,11 @@ Listener = Callable[[dict[str, Any]], None]
 
 
 class Scanner:
-    """封装 CFST 二进制的调用、日志采集和结果解析。"""
+    """封装 CFST 二进制的调用、日志采集和结果解析。
+
+    指定地区模式下，每个国家/地区会单独跑一轮 CFST，因此可以做到
+    "每个地区各保留 N 个"；全部地区模式仍然只跑一轮。
+    """
 
     def __init__(
         self,
@@ -48,6 +54,8 @@ class Scanner:
     def run(self, trigger: str = "manual", listener: Listener | None = None) -> dict[str, Any]:
         scan_cfg = self.cfg["scan"]
         versions = ["ipv4", "ipv6"] if scan_cfg["ip_version"] == "both" else [scan_cfg["ip_version"]]
+        groups = resolve_scan_groups(scan_cfg)
+        selected_mode = scan_cfg.get("region_mode") == "selected"
 
         started = datetime.now(self.tz)
         run_id = self._make_run_id(started)
@@ -64,19 +72,33 @@ class Scanner:
             "error": None,
             "config": {
                 "ip_version": scan_cfg["ip_version"],
+                "region_mode": scan_cfg.get("region_mode", "all"),
+                "regions": list(scan_cfg.get("regions") or []),
+                "per_region_top_n": scan_cfg.get("per_region_top_n", 10),
                 "top_n": scan_cfg["top_n"],
                 "url": scan_cfg["url"],
                 "cfst_args": scan_cfg["cfst_args"],
                 "versions": versions,
+                "groups": [
+                    {"id": group["id"], "name": group["name"], "colos": group["colos"]}
+                    for group in groups
+                ],
             },
             "versions": {},
             "best": {"ipv4": [], "ipv6": []},
         }
         self._emit(listener, {"event": "run_start", "run_id": run_id, "trigger": trigger})
-        log.info("开始测速 run=%s trigger=%s versions=%s", run_id, trigger, ",".join(versions))
+        log.info(
+            "开始测速 run=%s trigger=%s versions=%s groups=%s selected=%s",
+            run_id,
+            trigger,
+            ",".join(versions),
+            ",".join(group["id"] for group in groups),
+            selected_mode,
+        )
 
         for version in versions:
-            info = self._run_version(run_dir, version, listener)
+            info = self._run_version(run_dir, version, groups, selected_mode, listener)
             summary["versions"][version] = info
             summary["best"][version] = (
                 [row["ip"] for row in info.get("best", [])] if info.get("ok") else []
@@ -108,46 +130,120 @@ class Scanner:
         return summary
 
     def _run_version(
-        self, run_dir: Path, version: str, listener: Listener | None
+        self,
+        run_dir: Path,
+        version: str,
+        groups: list[dict[str, Any]],
+        selected_mode: bool,
+        listener: Listener | None,
+    ) -> dict[str, Any]:
+        vroot = run_dir / version
+        vroot.mkdir(parents=True, exist_ok=True)
+        self._emit(listener, {"event": "version_start", "version": version})
+
+        group_infos = [
+            self._run_group(vroot, version, group, selected_mode, listener) for group in groups
+        ]
+
+        combined: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for info in group_infos:
+            for row in info.get("best") or []:
+                if row["ip"] in seen:
+                    continue
+                seen.add(row["ip"])
+                combined.append(row)
+        combined.sort(
+            key=lambda row: (-row["speed_mbs"], row["latency_ms"], row["loss"], row["ip"])
+        )
+
+        csv_sources = [vroot / group["id"] / "result.csv" for group in groups]
+        combined_csv = vroot / "result.csv"
+        self._combine_csv(csv_sources, combined_csv)
+        combined_log = vroot / "cfst.log"
+        self._combine_logs(vroot, group_infos, combined_log)
+
+        errors = [info.get("error") for info in group_infos if info.get("error")]
+        result: dict[str, Any] = {
+            "ok": any(info.get("ok") for info in group_infos),
+            "error": "; ".join(errors) if errors else None,
+            "total_rows": sum(int(info.get("total_rows") or 0) for info in group_infos),
+            "best": combined,
+            "groups": group_infos,
+            "csv": f"{version}/result.csv",
+            "log": f"{version}/cfst.log",
+            "elapsed_seconds": round(
+                sum(float(info.get("elapsed_seconds") or 0) for info in group_infos), 1
+            ),
+            "candidates": group_infos[0].get("candidates", 0) if group_infos else 0,
+            "command": group_infos[0].get("command", []) if len(group_infos) == 1 else [],
+        }
+        self._emit(
+            listener,
+            {"event": "version_done", "version": version, "ok": result["ok"]},
+        )
+        return result
+
+    def _run_group(
+        self,
+        vroot: Path,
+        version: str,
+        group: dict[str, Any],
+        selected_mode: bool,
+        listener: Listener | None,
     ) -> dict[str, Any]:
         scan_cfg = self.cfg["scan"]
-        vdir = run_dir / version
-        vdir.mkdir(parents=True, exist_ok=True)
+        gdir = vroot / group["id"]
+        gdir.mkdir(parents=True, exist_ok=True)
         candidate_name = "ipv6.txt" if version == "ipv6" else "ip.txt"
-        log_path = vdir / "cfst.log"
-        result_path = vdir / "result.csv"
+        log_path = gdir / "cfst.log"
+        result_path = gdir / "result.csv"
 
         info: dict[str, Any] = {
+            "id": group["id"],
+            "name": group["name"],
+            "colos": list(group.get("colos") or []),
             "ok": False,
             "error": None,
             "warning": None,
             "total_rows": 0,
             "best": [],
-            "csv": f"{version}/result.csv",
-            "log": f"{version}/cfst.log",
+            "csv": f"{version}/{group['id']}/result.csv",
+            "log": f"{version}/{group['id']}/cfst.log",
             "elapsed_seconds": 0,
             "command": [],
             "candidates": 0,
         }
         started = time.monotonic()
-        self._emit(listener, {"event": "version_start", "version": version})
+        self._emit(
+            listener,
+            {
+                "event": "group_start",
+                "version": version,
+                "group": group["id"],
+                "name": group["name"],
+            },
+        )
 
         try:
-            info["candidates"] = self._prepare_candidates(version, vdir / candidate_name)
-            cmd = self._build_command(scan_cfg, candidate_name)
+            info["candidates"] = self._prepare_candidates(version, gdir / candidate_name)
+            cmd = self._build_command(scan_cfg, candidate_name, group, selected_mode)
             info["command"] = cmd
             log.info(
-                "启动 CFST version=%s 候选段=%d cmd=%s",
+                "启动 CFST version=%s group=%s colos=%s 候选段=%d cmd=%s",
                 version,
+                group["id"],
+                ",".join(group.get("colos") or []) or "all",
                 info["candidates"],
                 shlex_join(cmd),
             )
-            returncode, timed_out = self._exec(cmd, vdir, log_path, version, listener)
+            returncode, timed_out = self._exec(cmd, gdir, log_path, f"{version}/{group['id']}", listener)
             rows = parse_result_csv(result_path)
             info["total_rows"] = len(rows)
+            top_n = scan_cfg["per_region_top_n"] if selected_mode else scan_cfg["top_n"]
             info["best"] = select_best(
                 rows,
-                scan_cfg["top_n"],
+                top_n,
                 min_speed_mbs=scan_cfg.get("min_speed_mbs"),
                 max_latency_ms=scan_cfg.get("max_latency_ms"),
                 max_loss_rate=scan_cfg.get("max_loss_rate"),
@@ -161,35 +257,68 @@ class Scanner:
             if timed_out:
                 info["error"] = f"测速超时（>{scan_cfg['timeout_minutes']} 分钟）"
             elif returncode != 0:
-                info["error"] = f"CFST 退出码 {returncode}，详见 {version}/cfst.log"
+                info["error"] = f"CFST 退出码 {returncode}，详见 {version}/{group['id']}/cfst.log"
             elif not rows:
                 info["error"] = "没有解析到任何测速结果（检查测速地址/网络/是否走了代理）"
             elif not info["best"]:
                 info["error"] = "测速完成但没有满足过滤条件的 IP（可放宽 -tl/-tlr/-sl）"
             info["ok"] = bool(info["best"]) and not timed_out and returncode == 0
-        except Exception as exc:  # noqa: BLE001 - 单一家族失败不影响另一家族
+        except Exception as exc:  # noqa: BLE001 - 单个地区失败不影响其他地区
             info["error"] = str(exc)
-            log.exception("version=%s 测速失败", version)
+            log.exception("version=%s group=%s 测速失败", version, group["id"])
             self._write_text(log_path, f"[app] {exc}\n", append=True)
 
         info["elapsed_seconds"] = round(time.monotonic() - started, 1)
-        self._emit(listener, {"event": "version_done", "version": version, "info": info})
+        self._emit(
+            listener,
+            {
+                "event": "group_done",
+                "version": version,
+                "group": group["id"],
+                "name": group["name"],
+                "ok": info["ok"],
+            },
+        )
         return info
 
-    def _build_command(self, scan_cfg: dict[str, Any], candidate_name: str) -> list[str]:
+    def _build_command(
+        self,
+        scan_cfg: dict[str, Any],
+        candidate_name: str,
+        group: dict[str, Any],
+        selected_mode: bool,
+    ) -> list[str]:
         cmd = list(self.cfst_cmd)
         cmd.extend(scan_cfg["cfst_args"])
-        cfcolo = str(scan_cfg.get("cfcolo") or "").strip()
-        # -cfcolo 只在 HTTPing 模式下生效；用户配置了地区时自动切换。
-        if "-httping" not in cmd and ("-cfcolo" in cmd or cfcolo):
-            cmd.append("-httping")
-        if cfcolo:
-            cmd.extend(["-cfcolo", cfcolo])
+        colos = [code for code in (group.get("colos") or []) if code]
+        if colos or "-cfcolo" in cmd:
+            if "-httping" not in cmd:
+                cmd.append("-httping")
+        if colos:
+            cmd.extend(["-cfcolo", ",".join(colos)])
+        if selected_mode:
+            # 每个地区都保证下载测速数量等于该地区目标保留数量。
+            cmd = self._remove_flag(cmd, "-dn")
+            cmd.extend(["-dn", str(scan_cfg["per_region_top_n"])])
         # 放在最后，确保容器自己控制输入输出文件，避免用户参数写错位置。
         cmd.extend(["-f", candidate_name, "-o", "result.csv"])
         if scan_cfg.get("url"):
             cmd.extend(["-url", scan_cfg["url"]])
         return cmd
+
+    @staticmethod
+    def _remove_flag(cmd: list[str], flag: str) -> list[str]:
+        result: list[str] = []
+        skip_next = False
+        for item in cmd:
+            if skip_next:
+                skip_next = False
+                continue
+            if item == flag:
+                skip_next = True
+                continue
+            result.append(item)
+        return result
 
     def _prepare_candidates(self, version: str, target: Path) -> int:
         custom = self.cfg["scan"].get("candidate_file") or ""
@@ -228,7 +357,7 @@ class Scanner:
         cmd: list[str],
         cwd: Path,
         log_path: Path,
-        version: str,
+        label: str,
         listener: Listener | None,
     ) -> tuple[int, bool]:
         env = self._clean_env()
@@ -250,8 +379,8 @@ class Scanner:
             try:
                 reader = threading.Thread(
                     target=self._read_output,
-                    args=(process, log_file, recent, listener, version),
-                    name=f"cfst-reader-{version}",
+                    args=(process, log_file, recent, listener, label),
+                    name=f"cfst-reader-{label}",
                     daemon=True,
                 )
                 reader.start()
@@ -260,7 +389,7 @@ class Scanner:
                     returncode = process.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
                     timed_out = True
-                    log.warning("CFST 超时，正在终止 version=%s", version)
+                    log.warning("CFST 超时，正在终止 %s", label)
                     self._terminate(process)
                     returncode = process.poll()
                     if returncode is None:
@@ -290,7 +419,7 @@ class Scanner:
         log_file: Any,
         recent: deque[str],
         listener: Listener | None,
-        version: str,
+        label: str,
     ) -> None:
         stream = process.stdout
         if stream is None:
@@ -313,9 +442,9 @@ class Scanner:
                         break
                     cut = min(positions)
                     raw_line, buffer = buffer[:cut], buffer[cut + 1 :]
-                    self._handle_line(raw_line, log_file, recent, listener, version)
+                    self._handle_line(raw_line, log_file, recent, listener, label)
             if buffer:
-                self._handle_line(buffer, log_file, recent, listener, version)
+                self._handle_line(buffer, log_file, recent, listener, label)
         finally:
             try:
                 stream.close()
@@ -328,7 +457,7 @@ class Scanner:
         log_file: Any,
         recent: deque[str],
         listener: Listener | None,
-        version: str,
+        label: str,
     ) -> None:
         text = ANSI_RE.sub("", raw_line.decode("utf-8", "replace")).strip()
         if not text:
@@ -336,7 +465,7 @@ class Scanner:
         log_file.write(text + "\n")
         log_file.flush()
         recent.append(text)
-        self._emit(listener, {"event": "log", "version": version, "line": text})
+        self._emit(listener, {"event": "log", "version": label, "line": text})
 
     def _clean_env(self) -> dict[str, str]:
         env = dict(os.environ)
@@ -391,6 +520,36 @@ class Scanner:
             counter += 1
             candidate = f"{base}-{counter}"
         return candidate
+
+    @staticmethod
+    def _combine_csv(sources: list[Path], target: Path) -> None:
+        with target.open("w", encoding="utf-8", newline="") as out:
+            writer = csv.writer(out)
+            wrote_header = False
+            for source in sources:
+                if not source.exists():
+                    continue
+                with source.open("r", encoding="utf-8-sig", newline="") as handle:
+                    rows = list(csv.reader(handle))
+                if not rows:
+                    continue
+                if not wrote_header:
+                    writer.writerow(rows[0])
+                    wrote_header = True
+                writer.writerows(rows[1:])
+
+    @staticmethod
+    def _combine_logs(
+        vroot: Path, group_infos: list[dict[str, Any]], target: Path
+    ) -> None:
+        with target.open("w", encoding="utf-8") as out:
+            for info in group_infos:
+                label = ",".join(info.get("colos") or []) or "all"
+                out.write(f"===== {info.get('name')} ({label}) =====\n")
+                source = vroot / info["id"] / "cfst.log"
+                if source.exists():
+                    out.write(source.read_text(encoding="utf-8", errors="replace"))
+                out.write("\n")
 
     @staticmethod
     def _write_text(path: Path, text: str, append: bool = False) -> None:
