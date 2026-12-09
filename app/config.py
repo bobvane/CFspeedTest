@@ -12,8 +12,14 @@ log = logging.getLogger(__name__)
 
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
+# 固定测速地址：延迟用 204 探测，下载用 Cloudflare 测速接口。
+LATENCY_URL = "https://www.gstatic.com/generate_204"
+DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=100000000"
+# CF 常用 HTTPS 端口，Web 下拉可选。
+PORT_OPTIONS = [443, 2053, 2083, 2087, 2096, 8443]
+
 DEFAULTS: dict[str, Any] = {
-    "version": 3,
+    "version": 4,
     "schedule": {
         "enabled": True,
         "mode": "daily",
@@ -27,7 +33,6 @@ DEFAULTS: dict[str, Any] = {
         "mode": "httping",
         "port": 443,
         "top_n": 10,
-        "url": "https://cf.xiu2.xyz/url",
         "candidate_file": "",
         "timeout_minutes": 90,
         "latency_threads": 50,
@@ -36,6 +41,9 @@ DEFAULTS: dict[str, Any] = {
         "max_loss_rate": 0.1,
         "download_seconds": 8,
         "min_speed_mbs": 0.5,
+        # 延迟与下载地址固定，不在 Web 暴露。
+        "latency_url": "https://www.gstatic.com/generate_204",
+        "download_url": "https://speed.cloudflare.com/__down?bytes=100000000",
     },
     "storage": {"retain_days": 30, "keep_runs": 0},
     "web": {"enabled": True, "host": "0.0.0.0", "port": 1515, "token": ""},
@@ -121,27 +129,32 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     # v0.1.7 起延迟/下载参数直接在 Web 设置里维护，不再使用 cfst_args。
     scan.pop("cfst_args", None)
     scan["mode"] = "httping" if str(scan.get("mode") or "").lower() == "httping" else "tcping"
-    scan["port"] = _as_int(scan.get("port"), 443, 1, 65535)
+    port = _as_int(scan.get("port"), 443, 1, 65535)
+    if port not in PORT_OPTIONS:
+        log.warning("端口 %s 不在常用 HTTPS 端口列表中，已回退为 443", port)
+        port = 443
+    scan["port"] = port
     scan["top_n"] = _as_int(scan.get("top_n"), 10, 1, 50)
     scan["timeout_minutes"] = _as_int(scan.get("timeout_minutes"), 90, 5, 720)
     scan["latency_threads"] = _as_int(scan.get("latency_threads"), 50, 1, 1000)
     scan["latency_tests"] = _as_int(scan.get("latency_tests"), 3, 1, 20)
     scan["download_seconds"] = _as_int(scan.get("download_seconds"), 8, 1, 120)
-    scan["url"] = str(scan.get("url") or DEFAULTS["scan"]["url"])
+    # v0.1.8 起延迟/下载地址固定，不再从 Web 或旧配置读取。
+    scan.pop("url", None)
+    scan["latency_url"] = LATENCY_URL
+    scan["download_url"] = DOWNLOAD_URL
     scan["candidate_file"] = str(scan.get("candidate_file") or "")
     for key in ("min_speed_mbs", "max_latency_ms", "max_loss_rate"):
         value = scan.get(key)
         if value is None or value == "":
-            scan[key] = None
+            # 空值视为默认值，避免部署后页面一片空白。
+            scan[key] = DEFAULTS["scan"][key]
         else:
             try:
-                scan[key] = float(value)
+                parsed = float(value)
             except (TypeError, ValueError):
-                scan[key] = None
-    # HTTPing 必须依赖测速地址；没有地址时无法得到有效结果。
-    if scan["mode"] == "httping" and not scan["url"]:
-        log.warning("HTTPing 模式需要测速地址，已回退为 TCPing")
-        scan["mode"] = "tcping"
+                parsed = DEFAULTS["scan"][key]
+            scan[key] = parsed if parsed > 0 else DEFAULTS["scan"][key]
 
     storage = cfg["storage"]
     storage["retain_days"] = _as_int(storage.get("retain_days"), 30, 0, 3650)

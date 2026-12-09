@@ -17,7 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import __version__
-from .config import TIME_RE, load_config
+from .config import DEFAULTS, PORT_OPTIONS, TIME_RE, load_config
 from .dnsupdate import update_dns
 from .notify import send as send_notify
 from .scanner import Scanner
@@ -371,7 +371,7 @@ class Service:
                 "ip_version": scan.get("ip_version", "ipv4"),
                 "mode": scan.get("mode", "httping"),
                 "port": scan.get("port", 443),
-                "url": scan.get("url", ""),
+                "port_options": list(PORT_OPTIONS),
                 "latency_threads": scan.get("latency_threads", 50),
                 "latency_tests": scan.get("latency_tests", 3),
                 "max_latency_ms": scan.get("max_latency_ms"),
@@ -402,27 +402,24 @@ class Service:
         if not 1 <= count <= 50:
             return False, "保留数量必须在 1~50 之间"
 
-        def number(name: str, default: float, low: float, high: float) -> float:
+        def number(name: str, value: float | None, low: float, high: float) -> float:
+            if value is None or value == "" or value == "null":
+                value = DEFAULTS["scan"][name]
             try:
-                value = float(payload.get(name, default))
+                parsed = float(value)
             except (TypeError, ValueError):
                 raise ValueError(f"{name} 必须是数字") from None
-            if not low <= value <= high:
+            if not low <= parsed <= high:
                 raise ValueError(f"{name} 必须在 {low:g}~{high:g} 之间")
-            return value
+            return parsed
 
         try:
             scan_mode = str(payload.get("mode", "httping")).lower()
             if scan_mode not in ("httping", "tcping"):
                 return False, "模式只支持 httping / tcping"
             port = int(payload.get("port", 443))
-            if not 1 <= port <= 65535:
-                return False, "端口必须在 1~65535 之间"
-            url = str(payload.get("url") or "").strip()
-            if scan_mode == "httping" and not url:
-                return False, "HTTPing 模式需要填写测速地址"
-            if url and not re.match(r"^https?://", url):
-                return False, "测速地址必须以 http:// 或 https:// 开头"
+            if port not in PORT_OPTIONS:
+                return False, "端口只能从常用 HTTPS 端口中选择"
             latency_threads = int(payload.get("latency_threads", 50))
             if not 1 <= latency_threads <= 1000:
                 return False, "延迟线程必须在 1~1000 之间"
@@ -430,23 +427,14 @@ class Service:
             if not 1 <= latency_tests <= 20:
                 return False, "延迟测速次数必须在 1~20 之间"
             raw_max_latency = payload.get("max_latency_ms")
-            max_latency_ms = (
-                None if raw_max_latency in (None, "", "null")
-                else number("max_latency_ms", 300, 1, 9999)
-            )
+            max_latency_ms = number("max_latency_ms", raw_max_latency, 1, 9999)
             raw_loss = payload.get("max_loss_rate")
-            max_loss_rate = (
-                None if raw_loss in (None, "", "null")
-                else number("max_loss_rate", 0.1, 0, 1)
-            )
+            max_loss_rate = number("max_loss_rate", raw_loss, 0, 1)
             download_seconds = int(payload.get("download_seconds", 8))
             if not 1 <= download_seconds <= 120:
                 return False, "下载测速时长必须在 1~120 秒之间"
             raw_speed = payload.get("min_speed_mbs")
-            min_speed_mbs = (
-                None if raw_speed in (None, "", "null")
-                else number("min_speed_mbs", 0.5, 0, 10000)
-            )
+            min_speed_mbs = number("min_speed_mbs", raw_speed, 0, 10000)
         except ValueError as exc:
             return False, str(exc)
 
@@ -494,7 +482,7 @@ class Service:
         new_cfg["scan"]["top_n"] = count
         new_cfg["scan"]["mode"] = scan_mode
         new_cfg["scan"]["port"] = port
-        new_cfg["scan"]["url"] = url
+        new_cfg["scan"].pop("url", None)
         new_cfg["scan"]["latency_threads"] = latency_threads
         new_cfg["scan"]["latency_tests"] = latency_tests
         new_cfg["scan"]["max_latency_ms"] = max_latency_ms

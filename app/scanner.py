@@ -21,6 +21,8 @@ PROXY_ENV_KEYS = {"http_proxy", "https_proxy", "all_proxy", "socks_proxy"}
 
 Listener = Callable[[dict[str, Any]], None]
 
+CANDIDATE_FILES = {"ipv4": "candidates-ipv4.txt", "ipv6": "candidates-ipv6.txt"}
+
 
 class Scanner:
     """封装 CFST 二进制的调用、日志采集和结果解析。
@@ -72,7 +74,8 @@ class Scanner:
                 "mode": scan_cfg.get("mode", "httping"),
                 "port": scan_cfg.get("port", 443),
                 "top_n": scan_cfg["top_n"],
-                "url": scan_cfg["url"],
+                "latency_url": scan_cfg["latency_url"],
+                "download_url": scan_cfg["download_url"],
                 "latency_threads": scan_cfg.get("latency_threads"),
                 "latency_tests": scan_cfg.get("latency_tests"),
                 "max_latency_ms": scan_cfg.get("max_latency_ms"),
@@ -84,6 +87,12 @@ class Scanner:
             "versions": {},
             "best": {"ipv4": [], "ipv6": []},
         }
+        for version in versions:
+            try:
+                self._prepare_candidates(version, run_dir / CANDIDATE_FILES[version])
+            except Exception as exc:  # noqa: BLE001
+                log.error("准备候选文件失败 version=%s: %s", version, exc)
+
         self._emit(listener, {"event": "run_start", "run_id": run_id, "trigger": trigger})
         log.info(
             "开始测速 run=%s trigger=%s versions=%s top_n=%d",
@@ -141,7 +150,7 @@ class Scanner:
         scan_cfg = self.cfg["scan"]
         vdir = run_dir / version
         vdir.mkdir(parents=True, exist_ok=True)
-        candidate_name = "ipv6.txt" if version == "ipv6" else "ip.txt"
+        candidate_name = str(run_dir / CANDIDATE_FILES[version])
         log_path = vdir / "cfst.log"
         result_path = vdir / "result.csv"
 
@@ -161,44 +170,105 @@ class Scanner:
         self._emit(listener, {"event": "version_start", "version": version})
 
         try:
-            info["candidates"] = self._prepare_candidates(version, vdir / candidate_name)
-            cmd = self._build_command(scan_cfg, candidate_name)
-            info["command"] = cmd
+            info["candidates"] = sum(
+                1 for line in Path(candidate_name).read_text(encoding="utf-8").splitlines() if line.strip()
+            )
+
+            # 阶段一：延迟扫描。使用 204 探测地址，不在这里测下载。
+            latency_cmd = self._build_latency_command(
+                scan_cfg, candidate_name, str(vdir / "latency.csv")
+            )
+            info["command"] = latency_cmd
             log.info(
-                "启动 CFST version=%s 候选段=%d cmd=%s",
+                "阶段1 延迟扫描 version=%s 候选段=%d cmd=%s",
                 version,
                 info["candidates"],
-                shlex_join(cmd),
+                shlex_join(latency_cmd),
             )
             returncode, timed_out = self._exec(
-                cmd, vdir, log_path, version, listener
+                latency_cmd, vdir, log_path, version, listener
             )
+            latency_rows = parse_result_csv(vdir / "latency.csv")
+            info["total_rows"] = len(latency_rows)
+            info["latency_candidates"] = len(latency_rows)
+
             if self._stop_event.is_set():
                 info["error"] = "用户已停止测速"
                 info["ok"] = False
+            elif timed_out:
+                info["error"] = f"延迟扫描超时（>{scan_cfg['timeout_minutes']} 分钟）"
+            elif returncode != 0:
+                info["error"] = f"CFST 延迟扫描退出码 {returncode}，详见 {version}/cfst.log"
+            elif not latency_rows:
+                info["error"] = "延迟扫描没有解析到任何结果（检查延迟测速地址/网络/是否走了代理）"
             else:
-                rows = parse_result_csv(result_path)
-                info["total_rows"] = len(rows)
-                info["best"] = select_best(
-                    rows,
-                    scan_cfg["top_n"],
-                    min_speed_mbs=scan_cfg.get("min_speed_mbs"),
-                )
-                download_enabled = True
-                if rows and download_enabled and not any(row["speed_mbs"] > 0 for row in rows):
-                    info["warning"] = (
-                        "下载测速结果全部为 0.00 MB/s，当前列表仅按延迟排序；"
-                        "请检查测速地址、网络连通性或是否走了代理。"
+                # 阶段二：对延迟最低的 top_n 个 IP 做下载测速。
+                # 阶段一的结果没有下载速度，直接按延迟取前 top_n。
+                candidates = sorted(
+                    latency_rows,
+                    key=lambda row: (row["loss"], row["latency_ms"], row["ip"]),
+                )[: scan_cfg["top_n"]]
+                if not candidates:
+                    info["error"] = "延迟扫描没有可用 IP"
+                else:
+                    ip_list = "\n".join(row["ip"] for row in candidates) + "\n"
+                    (vdir / "download-ip.txt").write_text(ip_list, encoding="utf-8")
+                    download_cmd = self._build_download_command(scan_cfg)
+                    info["download_command"] = download_cmd
+                    log.info(
+                        "阶段2 下载测速 version=%s 数量=%d cmd=%s",
+                        version,
+                        len(candidates),
+                        shlex_join(download_cmd),
                     )
-                if timed_out:
-                    info["error"] = f"测速超时（>{scan_cfg['timeout_minutes']} 分钟）"
-                elif returncode != 0:
-                    info["error"] = f"CFST 退出码 {returncode}，详见 {version}/cfst.log"
-                elif not rows:
-                    info["error"] = "没有解析到任何测速结果（检查测速地址/网络/是否走了代理）"
-                elif not info["best"]:
-                    info["error"] = "测速完成但没有满足过滤条件的 IP（可放宽 -tl/-tlr/-sl）"
-                info["ok"] = bool(info["best"]) and not timed_out and returncode == 0
+                    download_log = vdir / "download.log"
+                    download_code, download_timeout = self._exec(
+                        download_cmd, vdir, download_log, f"{version}-download", listener
+                    )
+                    download_csv = vdir / "download.csv"
+                    download_rows = parse_result_csv(download_csv)
+                    if self._stop_event.is_set():
+                        info["error"] = "用户已停止测速"
+                        info["ok"] = False
+                    elif download_timeout:
+                        info["error"] = (
+                            f"下载测速超时（>{scan_cfg['timeout_minutes']} 分钟）"
+                        )
+                    elif download_code != 0:
+                        info["error"] = (
+                            f"CFST 下载测速退出码 {download_code}，详见 {version}/download.log"
+                        )
+                    else:
+                        sorted_rows = sorted(
+                            download_rows,
+                            key=lambda row: (
+                                -row["speed_mbs"],
+                                row["latency_ms"],
+                                row["loss"],
+                                row["ip"],
+                            ),
+                        )
+                        if scan_cfg.get("min_speed_mbs"):
+                            sorted_rows = [
+                                row
+                                for row in sorted_rows
+                                if row["speed_mbs"] >= scan_cfg["min_speed_mbs"]
+                            ]
+                        info["best"] = [
+                            row for row in sorted_rows if row["speed_mbs"] > 0
+                        ][: scan_cfg["top_n"]]
+                        if download_rows and not any(
+                            row["speed_mbs"] > 0 for row in download_rows
+                        ):
+                            info["warning"] = (
+                                "下载测速结果全部为 0.00 MB/s；请检查下载测速地址、"
+                                "网络连通性或是否走了代理。"
+                            )
+                        if not info["best"]:
+                            info["error"] = (
+                                "下载测速完成但没有满足最低速度的 IP（可降低最低速度）"
+                            )
+                        info["ok"] = bool(info["best"])
         except Exception as exc:  # noqa: BLE001 - 单个 IP 版本失败不影响另一个版本
             info["error"] = str(exc)
             log.exception("version=%s 测速失败", version)
@@ -211,26 +281,44 @@ class Scanner:
         )
         return info
 
-    def _build_command(self, scan_cfg: dict[str, Any], candidate_name: str) -> list[str]:
+    def _build_latency_command(
+        self,
+        scan_cfg: dict[str, Any],
+        candidate_name: str = "ip.txt",
+        output_name: Path | str = "result.csv",
+    ) -> list[str]:
+        """阶段一：只做延迟扫描（默认 HTTPing 探测 204 地址）。"""
         cmd = list(self.cfst_cmd)
         if scan_cfg.get("mode") == "httping":
             cmd.append("-httping")
         cmd.extend(["-n", str(scan_cfg["latency_threads"])])
         cmd.extend(["-t", str(scan_cfg["latency_tests"])])
-        cmd.extend(["-dn", str(scan_cfg["top_n"])])
-        cmd.extend(["-dt", str(scan_cfg["download_seconds"])])
         cmd.extend(["-tp", str(scan_cfg["port"])])
         if scan_cfg.get("max_latency_ms") is not None:
             cmd.extend(["-tl", str(int(scan_cfg["max_latency_ms"]))])
         if scan_cfg.get("max_loss_rate") is not None:
             cmd.extend(["-tlr", f"{float(scan_cfg['max_loss_rate']):g}"])
+        cmd.extend(["-dd", "-p", "0"])
+        cmd.extend(["-f", candidate_name, "-o", str(output_name)])
+        cmd.extend(["-url", scan_cfg["latency_url"]])
+        return cmd
+
+    def _build_download_command(self, scan_cfg: dict[str, Any]) -> list[str]:
+        """阶段二：对已选 IP 做下载测速，跳过延迟扫描。"""
+        cmd = list(self.cfst_cmd)
+        cmd.extend(["-dn", str(scan_cfg["top_n"])])
+        cmd.extend(["-dt", str(scan_cfg["download_seconds"])])
+        cmd.extend(["-tp", str(scan_cfg["port"])])
         if scan_cfg.get("min_speed_mbs"):
             cmd.extend(["-sl", f"{float(scan_cfg['min_speed_mbs']):g}"])
-        # 放在最后，确保容器自己控制输入输出文件。
-        cmd.extend(["-f", candidate_name, "-o", "result.csv", "-p", "10"])
-        if scan_cfg.get("url"):
-            cmd.extend(["-url", scan_cfg["url"]])
+        cmd.extend(["-p", "0"])
+        cmd.extend(["-f", "download-ip.txt", "-o", "download.csv"])
+        cmd.extend(["-url", scan_cfg["download_url"]])
         return cmd
+
+    def _build_command(self, scan_cfg: dict[str, Any], candidate_name: str) -> list[str]:
+        """兼容旧测试：返回延迟扫描命令。"""
+        return self._build_latency_command(scan_cfg, candidate_name)
 
     def _prepare_candidates(self, version: str, target: Path) -> int:
         custom = self.cfg["scan"].get("candidate_file") or ""

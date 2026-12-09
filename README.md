@@ -246,7 +246,7 @@ tag 推送后，`docker` 工作流会：
 - `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
-当前版本：`v0.1.7`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+当前版本：`v0.1.8`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ### 5.6 上游 CFST 版本自动检查
 
@@ -304,7 +304,6 @@ Web 页面可以直接修改这些定时设置，修改后不需要手动编辑�
   "mode": "httping",
   "port": 443,
   "top_n": 10,
-  "url": "https://cf.xiu2.xyz/url",
   "candidate_file": "",
   "timeout_minutes": 90,
   "latency_threads": 50,
@@ -312,37 +311,55 @@ Web 页面可以直接修改这些定时设置，修改后不需要手动编辑�
   "max_latency_ms": 300,
   "max_loss_rate": 0.1,
   "download_seconds": 8,
-  "min_speed_mbs": 0.5
+  "min_speed_mbs": 0.5,
+  "latency_url": "https://www.gstatic.com/generate_204",
+  "download_url": "https://speed.cloudflare.com/__down?bytes=100000000"
 }
 ```
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `ip_version` | `ipv4` | `ipv4` / `ipv6` / `both`；`both` 会顺序跑两轮 |
-| `mode` | `httping` | `httping`：HTTP 延迟测速，能获取地区码，需要可用测速地址；`tcping`：TCP 握手测速，更快但没有地区码 |
-| `port` | `443` | 延迟/下载测速端口（CFST `-tp`） |
+| `mode` | `httping` | `httping`：HTTP 延迟测速，能获取地区码；`tcping`：TCP 握手测速，更快但没有地区码 |
+| `port` | `443` | 测速端口，Web 只提供 `443 / 2053 / 2083 / 2087 / 2096 / 8443` |
 | `top_n` | `10` | 保留的 IP 数量（1~50），同时作为下载测速数量 `-dn` |
-| `url` | `https://cf.xiu2.xyz/url` | 测速地址（CFST `-url`），HTTPing 必填。**建议换成自建地址**，见第 9 节 |
-| `candidate_file` | 空 | 自定义 IP 段文件；为空时用镜像内置的 `ip.txt` / `ipv6.txt`。相对路径以 `data/` 为基准，会自动筛出 IPv4 或 IPv6 行 |
-| `timeout_minutes` | `90` | 单轮超时，超时会终止 CFST |
+| `candidate_file` | 空 | 自定义 IP 段文件；为空时用镜像内置的 `ip.txt` / `ipv6.txt` |
+| `timeout_minutes` | `90` | 单个阶段超时（延迟/下载各一次） |
 | `latency_threads` | `50` | 延迟测速线程数（CFST `-n`，1~1000） |
 | `latency_tests` | `3` | 每个 IP 的延迟测速次数（CFST `-t`，1~20） |
-| `max_latency_ms` | `300` | 平均延迟上限（CFST `-tl`）；`null` 表示不限 |
-| `max_loss_rate` | `0.1` | 丢包率上限（CFST `-tlr`，0~1）；`null` 表示不限 |
+| `max_latency_ms` | `300` | 平均延迟上限（CFST `-tl`） |
+| `max_loss_rate` | `0.1` | 丢包率上限（CFST `-tlr`，0~1） |
 | `download_seconds` | `8` | 单个 IP 下载测速最长时间（CFST `-dt`，1~120 秒） |
-| `min_speed_mbs` | `0.5` | 最低下载速度（CFST `-sl`）；低于该值的 IP 不进入最终列表，`0`/`null` 表示不筛选 |
+| `min_speed_mbs` | `0.5` | 最低下载速度（CFST `-sl`），低于该值的 IP 不进入最终列表 |
+| `latency_url` | `https://www.gstatic.com/generate_204` | 延迟测速地址，固定值，不在 Web 显示 |
+| `download_url` | `https://speed.cloudflare.com/__down?bytes=100000000` | 下载测速地址，固定值，不在 Web 显示 |
 
-这些参数都可以在 Web「设置」里修改，保存后写回 `data/config.json`。项目会根据配置自动生成 CFST 命令：
+**为什么分成两个地址：**
+
+CFST 只有一个 `-url`，但延迟测速和下载测速的诉求不同：
+
+- `generate_204` 只返回 204 空响应，适合测延迟，但不适合测下载速度
+- `speed.cloudflare.com/__down?bytes=100000000` 是 Cloudflare 官方测速接口，能持续返回数据，适合测下载
+
+所以程序分两阶段执行：
 
 ```text
-cfst -httping -n 50 -t 3 -dn <top_n> -dt 8 -tp 443 -tl 300 -tlr 0.1 -sl 0.5 -f ip.txt -o result.csv -url <测速地址>
+阶段一（延迟扫描）
+cfst -httping -n 50 -t 3 -tp 443 -tl 300 -tlr 0.1 -dd -p 0      -f candidates-ipv4.txt -o latency.csv      -url https://www.gstatic.com/generate_204
+
+阶段二（下载测速，只测延迟最低的 top_n 个）
+cfst -dn 10 -dt 8 -tp 443 -sl 0.5 -p 0      -f download-ip.txt -o download.csv      -url https://speed.cloudflare.com/__down?bytes=100000000
 ```
+
+- 阶段一用 `-dd` 只做延迟扫描，速度快
+- 阶段二只测阶段一选出的 IP，不会重复扫描全部候选
+- 最终结果按下载速度排序，再经过最低速度过滤
 
 说明：
 
-- **HTTPing 与 TCPing 的区别**：HTTPing 发完整的 HTTP 请求，能拿到 `cf-ray` 地区码，也更接近真实访问体验，但更慢、更像网络扫描；TCPing 只做 TCP 握手，速度快但拿不到地区，也发现不了 HTTP 层故障。
-- **HTTPing 依赖测速地址**：地址失效时整轮会失败或结果为 0，建议自建。
-- **最低下载速度**：设为 0.5 可以过滤掉 0.1 MB/s 这类几乎没有使用价值的 IP；设得过高（例如 10 MB/s）而测速地址带宽不足时，可能出现全部不达标。
+- **HTTPing 与 TCPing**：HTTPing 能拿到 `cf-ray` 地区码、更接近真实访问；TCPing 只做 TCP 握手，更快但拿不到地区。
+- **空值处理**：延迟上限、丢包上限、最低速度留空时自动使用默认值（300 / 0.1 / 0.5），不会变成「不限制」。
+- **最低速度**：设为 0.5 可过滤掉 0.1 MB/s 这类几乎没有使用价值的 IP。
 - HTTPing 建议保持 `latency_threads` 在 30~50，降低被运营商或 Cloudflare 临时限制的概率。
 
 ### 6.3 存储

@@ -264,7 +264,7 @@
             <option value="tcping">TCPing（更快，但无地区）</option>
           </select>
         </label>
-        <label>端口 <input type="number" id="scan-port" min="1" max="65535" value="443" oninput="onFieldChange()"></label>
+        <label>端口 <select id="scan-port" onchange="onFieldChange()"></select></label>
       </div>
       <div class="settings-row">
         <label>延迟上限 <input type="number" id="max-latency" min="1" max="9999" value="300" oninput="onFieldChange()"> ms</label>
@@ -273,13 +273,9 @@
         <label>延迟次数 <input type="number" id="latency-tests" min="1" max="20" value="3" oninput="onFieldChange()"></label>
       </div>
       <div class="settings-row">
-        <label>测速地址 <input type="text" id="scan-url" style="width:300px" placeholder="https://cf.xiu2.xyz/url" oninput="onFieldChange()"></label>
-        <span class="hint">HTTPing 需要可用地址；显示「地区」列也依赖它</span>
-      </div>
-      <div class="settings-row">
         <label>最低速度 <input type="number" id="min-speed" min="0" max="10000" step="0.1" value="0.5" oninput="onFieldChange()"> MB/s</label>
         <label>下载时长 <input type="number" id="download-seconds" min="1" max="120" value="8" oninput="onFieldChange()"> 秒</label>
-        <span class="hint">低于最低速度的 IP 不进入最终列表；0 表示不筛选</span>
+        <span class="hint">低于最低速度的 IP 不进入最终列表</span>
       </div>
       <div class="settings-row">
         <label>保留数量
@@ -466,7 +462,7 @@ function applySettingsData(data, force = false) {
       ip_version: data.ip_version || 'ipv4',
       mode: data.mode || 'httping',
       port: Number(data.port || 443),
-      url: data.url || '',
+      port_options: Array.isArray(data.port_options) ? data.port_options : [443, 2053, 2083, 2087, 2096, 8443],
       latency_threads: Number(data.latency_threads || 50),
       latency_tests: Number(data.latency_tests || 3),
       max_latency_ms: data.max_latency_ms === null || data.max_latency_ms === undefined ? '' : Number(data.max_latency_ms),
@@ -515,10 +511,17 @@ function renderSettings() {
   };
   setValue('ip-version', draft.ip_version || 'ipv4');
   setValue('scan-mode', draft.mode || 'httping');
-  setValue('scan-port', fmtNumber(draft.port || 443));
+  const portSelect = document.getElementById('scan-port');
+  const portOptions = draft.port_options || [443, 2053, 2083, 2087, 2096, 8443];
+  const currentPort = String(draft.port || 443);
+  if (portSelect.dataset.options !== portOptions.join(',')) {
+    portSelect.innerHTML = portOptions.map(p => `<option value="${p}">${p}</option>`).join('');
+    portSelect.dataset.options = portOptions.join(',');
+  }
+  portSelect.value = currentPort;
+  portSelect.disabled = scanning;
   setValue('max-latency', fmtNumber(draft.max_latency_ms ?? 300));
-  setValue('max-loss', draft.max_loss_rate === '' ? '' : String(Math.round(Number(draft.max_loss_rate) * 100)));
-  setValue('scan-url', draft.url || '');
+  setValue('max-loss', String(Math.round(Number(draft.max_loss_rate ?? 0.1) * 100)));
   setValue('download-seconds', fmtNumber(draft.download_seconds || 8));
   setValue('min-speed', fmtNumber(draft.min_speed_mbs ?? 0.5));
   setValue('latency-threads', fmtNumber(draft.latency_threads || 50));
@@ -592,12 +595,13 @@ function onFieldChange() {
   state.draft.ip_version = document.getElementById('ip-version').value;
   state.draft.mode = document.getElementById('scan-mode').value;
   state.draft.port = Number(document.getElementById('scan-port').value || 443);
-  state.draft.max_latency_ms = numberOrBlank('max-latency');
+  const latency = numberOrBlank('max-latency');
   const lossPct = numberOrBlank('max-loss');
-  state.draft.max_loss_rate = lossPct === '' ? '' : Number(lossPct) / 100;
-  state.draft.url = document.getElementById('scan-url').value.trim();
+  const speed = numberOrBlank('min-speed');
+  state.draft.max_latency_ms = latency === '' ? 300 : latency;
+  state.draft.max_loss_rate = lossPct === '' ? 0.1 : Number(lossPct) / 100;
   state.draft.download_seconds = Number(document.getElementById('download-seconds').value || 8);
-  state.draft.min_speed_mbs = numberOrBlank('min-speed');
+  state.draft.min_speed_mbs = speed === '' ? 0.5 : speed;
   state.draft.latency_threads = Number(document.getElementById('latency-threads').value || 50);
   state.draft.latency_tests = Number(document.getElementById('latency-tests').value || 3);
   state.settingsDirty = true;
@@ -614,10 +618,6 @@ async function saveSettings(startScan = true) {
 
   syncScheduleDraft();
   const d = state.draft;
-  if (d.mode === 'httping' && !d.url) {
-    toast('HTTPing 模式需要填写测速地址');
-    return;
-  }
   const scheduleEnabled = document.getElementById('schedule-enabled').checked;
   const scheduleMode = document.getElementById('schedule-mode').value;
   const times = state.draft.schedule_times || [];
@@ -648,13 +648,12 @@ async function saveSettings(startScan = true) {
       ip_version: d.ip_version,
       mode: d.mode,
       port: d.port,
-      url: d.url,
       latency_threads: d.latency_threads,
       latency_tests: d.latency_tests,
-      max_latency_ms: d.max_latency_ms === '' ? null : d.max_latency_ms,
-      max_loss_rate: d.max_loss_rate === '' ? null : d.max_loss_rate,
+      max_latency_ms: d.max_latency_ms,
+      max_loss_rate: d.max_loss_rate,
       download_seconds: d.download_seconds,
-      min_speed_mbs: d.min_speed_mbs === '' ? null : d.min_speed_mbs,
+      min_speed_mbs: d.min_speed_mbs,
       schedule_enabled: scheduleEnabled,
       schedule_mode: scheduleMode,
       schedule_times: times,

@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "schedule": {
     "enabled": true,
     "mode": "daily",
@@ -15,7 +15,6 @@
     "mode": "httping",
     "port": 443,
     "top_n": 10,
-    "url": "https://cf.xiu2.xyz/url",
     "candidate_file": "",
     "timeout_minutes": 90,
     "latency_threads": 50,
@@ -23,7 +22,9 @@
     "max_latency_ms": 300,
     "max_loss_rate": 0.1,
     "download_seconds": 8,
-    "min_speed_mbs": 0.5
+    "min_speed_mbs": 0.5,
+    "latency_url": "https://www.gstatic.com/generate_204",
+    "download_url": "https://speed.cloudflare.com/__down?bytes=100000000"
   },
   "storage": {
     "retain_days": 30,

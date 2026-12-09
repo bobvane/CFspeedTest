@@ -58,8 +58,12 @@ def select_best(
     min_speed_mbs: float | None = 0,
     max_latency_ms: float | None = None,
     max_loss_rate: float | None = None,
+    exclude_zero_speed: bool = False,
 ) -> list[dict[str, Any]]:
-    """按「有下载速度优先、速度降序、延迟升序、丢包升序」挑选可用 IP。"""
+    """按「有下载速度优先、速度降序、延迟升序、丢包升序」挑选可用 IP。
+
+    exclude_zero_speed=True 时只返回有下载速度的 IP（用于阶段一挑选下载候选）。
+    """
     filtered: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in rows:
@@ -81,6 +85,9 @@ def select_best(
             key=lambda row: (-row["speed_mbs"], row["latency_ms"], row["loss"], row["ip"])
         )
         return with_speed[:top_n]
+
+    if exclude_zero_speed:
+        return []
 
     # 没有下载测速结果（例如 -dd 或全部 0.00）时，退回按延迟排序。
     filtered.sort(key=lambda row: (row["latency_ms"], row["loss"], row["ip"]))
