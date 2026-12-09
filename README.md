@@ -242,7 +242,7 @@ tag 推送后，`docker` 工作流会：
 - `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
-当前版本：`v0.1.0`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+当前版本：`v0.1.1`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ### 5.6 上游 CFST 版本自动检查
 

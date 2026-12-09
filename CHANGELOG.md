@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.1.1 — 2026-12-09
 
 - 新增每周上游 CFST 版本检查工作流，发现新版本时自动创建 PR。
 - 新增 `CFST_VERSION` 文件作为 CI 构建的版本来源。
 - Docker 工作流支持 `pull_request` 构建验证（不推送镜像）。
 - Release 附件增加 `CFST_VERSION`，发布说明显示对应 CFST 引擎版本。
+- Docker Hub 仓库就绪后，版本标签会自动同步；Docker Hub 发布失败不再阻塞 GHCR 和 Release。
 
 ## v0.1.0 — 2026-12-09
 
