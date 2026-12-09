@@ -5,6 +5,7 @@
 > 本项目是 CFST 的**调度与结果管理外壳**，不重新实现测速算法。镜像内固定使用 CFST **v2.3.5** 官方 Linux 二进制，测速逻辑与上游完全一致。
 
 [![docker](https://github.com/bobvane/CFspeedTest/actions/workflows/docker.yml/badge.svg)](https://github.com/bobvane/CFspeedTest/actions/workflows/docker.yml)
+[![release](https://img.shields.io/github/v/release/bobvane/CFspeedTest)](https://github.com/bobvane/CFspeedTest/releases)
 
 ---
 
@@ -162,8 +163,17 @@ build:
 1. 在 GitHub 仓库 `Settings → Secrets and variables → Actions` 添加：
    - `DOCKERHUB_USERNAME`：你的 Docker Hub 用户名
    - `DOCKERHUB_TOKEN`：Docker Hub → Account settings → Security → New Access Token，权限至少 **Read & Write**
-2. 在 Docker Hub 创建仓库 `cfspeedtest`（建议 public，NAS 拉取最方便；私有仓库则需在 NAS 上 `docker login`）。
+2. 在 Docker Hub 创建仓库 `cfspeedtest`（建议 public，NAS 拉取最方便；私有仓库则需在 NAS 上 `docker login`）。工作流也会尝试验证 Token 并自动创建这个 public 仓库；如果自动创建失败，请手动创建。
 3. 打开仓库的 `Actions` 页面运行 `docker` 工作流，或直接 push 到 `main` 触发。
+
+> 如果 Docker Hub 步骤报 `401 Unauthorized`，通常是以下原因：
+>
+> - `DOCKERHUB_USERNAME` 填的是邮箱或别的账号，不是 Docker Hub 用户名；
+> - `DOCKERHUB_TOKEN` 只有 Read 权限，或已过期、复制时带了空格/换行；
+> - Docker Hub 仓库 `cfspeedtest` 还没有创建，且自动创建被 Token 权限拒绝；
+> - Token 属于另一个账号，和 `DOCKERHUB_USERNAME` 不匹配。
+>
+> 重新生成一个 **Read & Write** 的 Personal Access Token，确认用户名和仓库归属后再运行一次。
 
 > 添加 Secrets 不会自动补跑之前的构建。填好两个 Secret 后，请到 `Actions → docker → Run workflow` 手动触发一次，才会把镜像同步到 Docker Hub。
 >
@@ -172,7 +182,7 @@ build:
 标签规则：
 
 - push 到默认分支：`latest`、`sha-<commit>`
-- push `v0.1.0` 标签：`v0.1.0`、`0.1.0`、`sha-<commit>`
+- push `v0.1.0` 标签：`latest`、`stable`、`v0.1.0`、`0.1.0`、`0.1`、`sha-<commit>`
 
 拉取镜像：
 
@@ -209,6 +219,30 @@ docker compose up -d
 > 如果 Actions 无法推送 GHCR，检查 `Settings → Actions → General → Workflow permissions` 是否允许 Read and write permissions。
 
 **不配置 Docker Hub 也可以**：工作流会只发布 GHCR，自动跳过 Docker Hub 步骤；配置了两个 Secret 后才会同步到 Docker Hub。
+
+### 5.5 版本发布与 Release 留存
+
+项目使用语义化版本 tag 触发版本发布：
+
+```bash
+git tag -a v0.1.0 -m "v0.1.0"
+git push origin v0.1.0
+```
+
+tag 推送后，`docker` 工作流会：
+
+1. 构建并推送带版本号的镜像（GHCR + 配置了 Secrets 的 Docker Hub）：
+   `v0.1.0`、`0.1.0`、`0.1`、`stable`、`latest`、`sha-<commit>`；
+2. 在 GitHub Releases 创建正式版本，自动生成变更说明，并附带：
+   `docker-compose.yml`、`docker-compose.build.yml`、`config.default.json`、`README.md`、`CHANGELOG.md`、`LICENSE`、`image-tags.txt`。
+
+版本规则建议：
+
+- `vX.Y.Z`：正式版本，同时更新 `latest` / `stable`；
+- `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
+- 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
+
+当前版本：`v0.1.0`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ---
 

@@ -16,10 +16,14 @@ concurrency:
 
 env:
   CFST_VERSION: "2.3.5"
+  DOCKERHUB_REPO: cfspeedtest
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,6 +46,58 @@ jobs:
         id: image
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure Docker Hub repository
+        if: steps.hub.outputs.enabled == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth_json=$(mktemp)
+          trap 'rm -f "$auth_json" /tmp/dockerhub-repo.json /tmp/dockerhub-create.json' EXIT
+
+          auth_body=$(IDENTIFIER="$DOCKERHUB_USERNAME" SECRET="$DOCKERHUB_TOKEN" jq -n '{identifier:env.IDENTIFIER,secret:env.SECRET}')
+          auth_code=$(printf '%s' "$auth_body" | curl -sS -o "$auth_json" -w '%{http_code}' \
+            -X POST "https://hub.docker.com/v2/auth/token" \
+            -H 'Content-Type: application/json' --data-binary @-)
+          if [ "$auth_code" != "200" ]; then
+            echo "::error::Docker Hub 认证失败（HTTP ${auth_code}）。请确认 DOCKERHUB_USERNAME 是 Docker Hub 用户名（不是邮箱），DOCKERHUB_TOKEN 是有效的 Personal Access Token，且权限为 Read & Write。"
+            exit 1
+          fi
+          hub_token=$(jq -r '.access_token // empty' "$auth_json")
+          if [ -z "$hub_token" ]; then
+            echo "::error::Docker Hub 认证成功但没有返回 access_token。"
+            exit 1
+          fi
+
+          repo_url="https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories/${DOCKERHUB_REPO}"
+          repo_code=$(curl -sS -o /tmp/dockerhub-repo.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${hub_token}" "$repo_url")
+          if [ "$repo_code" = "404" ]; then
+            echo "Docker Hub 仓库 ${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO} 不存在，尝试自动创建 public 仓库..."
+            create_body=$(NAMESPACE="$DOCKERHUB_USERNAME" NAME="$DOCKERHUB_REPO" jq -n \
+              '{namespace:env.NAMESPACE,name:env.NAME,is_private:false,registry:"docker.io",description:"Cloudflare preferred IP speed test for NAS"}')
+            create_code=$(printf '%s' "$create_body" | curl -sS -o /tmp/dockerhub-create.json -w '%{http_code}' \
+              -X POST "https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories" \
+              -H "Authorization: Bearer ${hub_token}" \
+              -H 'Content-Type: application/json' --data-binary @-)
+            if [ "$create_code" != "201" ]; then
+              repo_code=$(curl -sS -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer ${hub_token}" "$repo_url")
+              if [ "$repo_code" != "200" ]; then
+                echo "::error::自动创建 Docker Hub 仓库失败（HTTP ${create_code}）。请先手动创建 https://hub.docker.com/repositories 下的 ${DOCKERHUB_REPO} 仓库，或检查 Token 是否有 Read & Write 权限。"
+                cat /tmp/dockerhub-create.json || true
+                exit 1
+              fi
+            fi
+            sleep 2
+          elif [ "$repo_code" != "200" ]; then
+            echo "::error::无法访问 Docker Hub 仓库 ${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}（HTTP ${repo_code}）。请确认用户名与 Token 匹配，并检查 Token 权限。"
+            cat /tmp/dockerhub-repo.json || true
+            exit 1
+          fi
+          echo "Docker Hub 仓库准备完成：${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -61,9 +117,11 @@ jobs:
         with:
           images: ${{ steps.image.outputs.name }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=stable,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=ref,event=tag
             type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
 
       - name: Build and push to GitHub Packages
@@ -119,3 +177,61 @@ jobs:
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare release assets
+        env:
+          IMAGE_TAGS: ${{ needs.build.outputs.tags }}
+        run: |
+          mkdir -p release
+          printf '%s\n' "${IMAGE_TAGS}" > release/image-tags.txt
+          cp docker-compose.yml docker-compose.build.yml config.default.json \
+             README.md CHANGELOG.md LICENSE release/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            ## Docker 镜像
+
+            ```bash
+            docker pull ghcr.io/bobvane/cfspeedtest:${{ github.ref_name }}
+            docker pull ghcr.io/bobvane/cfspeedtest:${{ needs.build.outputs.version }}
+            ```
+
+            Docker Hub（配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 后可用）：
+
+            ```bash
+            docker pull <DOCKERHUB_USERNAME>/cfspeedtest:${{ github.ref_name }}
+            ```
+
+            本次构建的完整标签：
+
+            ```
+            ${{ needs.build.outputs.tags }}
+            ```
+
+            附件包含 Compose 文件、默认配置、CHANGELOG、LICENSE 和镜像标签列表。
+          files: |
+            release/image-tags.txt
+            release/docker-compose.yml
+            release/docker-compose.build.yml
+            release/config.default.json
+            release/README.md
+            release/CHANGELOG.md
+            release/LICENSE
+          fail_on_unmatched_files: true

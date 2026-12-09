@@ -1,0 +1,34 @@
+# Changelog
+
+## v0.1.0 — 2026-12-09
+
+首个可用版本。
+
+### 新增
+
+- Docker 多架构镜像：`linux/amd64`、`linux/arm64`、`linux/arm/v7`。
+- 基于 CloudflareSpeedTest v2.3.5 的每日定时测速，默认 `04:15`（`Asia/Shanghai`）。
+- 支持 IPv4 / IPv6 / 双栈，结果按下载速度、延迟、丢包率排序。
+- 结果持久化：`data/latest/`、`data/history/<run_id>/`、`best.txt`、`best-ipv4.txt`、`best-ipv6.txt`、`latest.json`。
+- 轻量 Web 控制台：运行状态、下次倒计时、最新 Top IP、历史记录、实时日志、复制/下载。
+- 可选 Cloudflare DNS 自动更新（A/AAAA，支持 dry-run）。
+- 可选 Telegram / Webhook / PushPlus / ServerChan 通知。
+- 任务串行执行、超时终止、自动清理历史、代理环境变量隔离。
+- GitHub Actions 自动构建 GHCR / Docker Hub 带版本号镜像，并创建 GitHub Release。
+
+### 镜像标签
+
+以本版本为例：
+
+- `ghcr.io/bobvane/cfspeedtest:v0.1.0`
+- `ghcr.io/bobvane/cfspeedtest:0.1.0`
+- `ghcr.io/bobvane/cfspeedtest:0.1`
+- `ghcr.io/bobvane/cfspeedtest:latest`
+- `ghcr.io/bobvane/cfspeedtest:stable`
+- `ghcr.io/bobvane/cfspeedtest:sha-<commit>`
+
+配置 Docker Hub Secrets 后，`<DOCKERHUB_USERNAME>/cfspeedtest` 会同步相同标签。
+
+### 默认端口
+
+- Web 控制台默认端口：`1515`。
