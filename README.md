@@ -234,7 +234,7 @@ tag 推送后，`docker` 工作流会：
 1. 构建并推送带版本号的镜像（GHCR + 配置了 Secrets 的 Docker Hub）：
    `v0.1.0`、`0.1.0`、`0.1`、`stable`、`latest`、`sha-<commit>`；
 2. 在 GitHub Releases 创建正式版本，自动生成变更说明，并附带：
-   `docker-compose.yml`、`docker-compose.build.yml`、`config.default.json`、`README.md`、`CHANGELOG.md`、`LICENSE`、`image-tags.txt`。
+   `docker-compose.yml`、`docker-compose.build.yml`、`config.default.json`、`CFST_VERSION`、`README.md`、`CHANGELOG.md`、`LICENSE`、`image-tags.txt`。
 
 版本规则建议：
 
@@ -243,6 +243,24 @@ tag 推送后，`docker` 工作流会：
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
 当前版本：`v0.1.0`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+
+### 5.6 上游 CFST 版本自动检查
+
+当前锁定的测速引擎版本记录在仓库根目录的 `CFST_VERSION` 文件中（当前 `2.3.5`）。
+
+`.github/workflows/cfst-update.yml` 会在**每周一 03:00 UTC（北京时间 11:00）**检查上游 [XIU2/CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) 的最新 Release：
+
+- 如果版本没有变化，工作流直接结束；
+- 如果发现新版本，并且 `amd64 / arm64 / armv7 / 386` 所需资产齐全：
+  - 更新 `CFST_VERSION`、`Dockerfile`、`docker-compose.build.yml` 和 README 中的版本引用；
+  - 自动创建/更新 `chore/cfst-update` PR，附带上游 Release 说明；
+  - PR 会触发 Docker 多架构构建（**只构建验证，不推送镜像**）；
+- 合并到 `main` 后，`latest` / `sha-<commit>` 会使用新的 CFST；
+- 需要版本化镜像时，合并后再打 `vX.Y.Z` tag。
+
+为什么不直接自动合并：上游二进制更新涉及测速行为和供应链安全，建议至少看一眼上游 Release 说明和这次 PR 的构建结果。自动更新只负责把改动整理成 PR，不替你做最终发布决定。
+
+手动触发检查：`Actions → cfst-update → Run workflow`。
 
 ---
 

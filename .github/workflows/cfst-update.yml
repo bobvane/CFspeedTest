@@ -1,0 +1,42 @@
+name: cfst-update
+
+on:
+  schedule:
+    # 每周一 03:00 UTC（北京时间 11:00）检查一次上游
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: cfst-update
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Check upstream CloudflareSpeedTest version
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_BODY_PATH: ${{ runner.temp }}/cfst-update.md
+        run: python3 scripts/check_cfst_update.py
+
+      - name: Create or update pull request
+        if: steps.check.outputs.updated == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: chore/cfst-update
+          delete-branch: true
+          title: "chore(deps): bump CloudflareSpeedTest to v${{ steps.check.outputs.version }}"
+          commit-message: "chore(deps): bump CloudflareSpeedTest to v${{ steps.check.outputs.version }}"
+          body-path: ${{ runner.temp }}/cfst-update.md

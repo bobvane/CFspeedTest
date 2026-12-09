@@ -4,6 +4,8 @@ on:
   push:
     branches: ["main", "master"]
     tags: ["v*"]
+  pull_request:
+    branches: ["main", "master"]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +17,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CFST_VERSION: "2.3.5"
   DOCKERHUB_REPO: cfspeedtest
 
 jobs:
@@ -27,6 +28,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Read CFST version
+        id: cfst
+        run: echo "version=$(tr -d '[:space:]' < CFST_VERSION)" >> "$GITHUB_OUTPUT"
 
       - name: Check Docker Hub secrets
         id: hub
@@ -48,7 +53,7 @@ jobs:
 
       - name: Ensure Docker Hub repository
         id: dockerhub
-        if: steps.hub.outputs.enabled == 'true'
+        if: github.event_name != 'pull_request' && steps.hub.outputs.enabled == 'true'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -126,6 +131,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Login to GitHub Packages (GHCR)
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -150,18 +156,18 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64,linux/arm/v7
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            CFST_VERSION=${{ env.CFST_VERSION }}
+            CFST_VERSION=${{ steps.cfst.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
 
       - name: Login to Docker Hub
         id: dockerhub-login
-        if: steps.dockerhub.outputs.ready == 'true'
+        if: github.event_name != 'pull_request' && steps.dockerhub.outputs.ready == 'true'
         continue-on-error: true
         uses: docker/login-action@v3
         with:
@@ -170,7 +176,7 @@ jobs:
 
       - name: Mirror tags to Docker Hub
         id: dockerhub-mirror
-        if: steps.dockerhub.outputs.ready == 'true'
+        if: github.event_name != 'pull_request' && steps.dockerhub.outputs.ready == 'true'
         continue-on-error: true
         env:
           DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.DOCKERHUB_REPO }}
@@ -186,7 +192,7 @@ jobs:
           done
 
       - name: Docker Hub result
-        if: steps.hub.outputs.enabled == 'true'
+        if: github.event_name != 'pull_request' && steps.hub.outputs.enabled == 'true'
         env:
           READY: ${{ steps.dockerhub.outputs.ready }}
           REASON: ${{ steps.dockerhub.outputs.reason }}
@@ -201,6 +207,7 @@ jobs:
 
       - name: Summary
         env:
+          CFST_VERSION: ${{ steps.cfst.outputs.version }}
           DOCKERHUB_ENABLED: ${{ steps.hub.outputs.enabled }}
           DOCKERHUB_READY: ${{ steps.dockerhub.outputs.ready }}
           DOCKERHUB_REASON: ${{ steps.dockerhub.outputs.reason }}
@@ -209,6 +216,8 @@ jobs:
         run: |
           {
             echo "### 镜像构建完成"
+            echo ""
+            echo "CFST 引擎：v${CFST_VERSION}"
             echo ""
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
@@ -251,6 +260,7 @@ jobs:
           ghcr="ghcr.io/${GITHUB_REPOSITORY,,}"
 
           mkdir -p release
+          cfst_version=$(tr -d '[:space:]' < CFST_VERSION)
           tags_file=release/image-tags.txt
           : > "$tags_file"
           echo "${ghcr}:${REF_NAME}" >> "$tags_file"
@@ -264,6 +274,8 @@ jobs:
 
           {
             echo "## Docker 镜像"
+            echo ""
+            echo "CFST 引擎：v${cfst_version}"
             echo ""
             echo '```bash'
             echo "docker pull ${ghcr}:${REF_NAME}"
@@ -290,7 +302,7 @@ jobs:
           } > release/release-body.md
 
           cp docker-compose.yml docker-compose.build.yml config.default.json \
-             README.md CHANGELOG.md LICENSE release/
+             README.md CHANGELOG.md LICENSE CFST_VERSION release/
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
@@ -306,5 +318,6 @@ jobs:
             release/config.default.json
             release/README.md
             release/CHANGELOG.md
+            release/CFST_VERSION
             release/LICENSE
           fail_on_unmatched_files: true
