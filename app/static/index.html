@@ -91,6 +91,7 @@
   #schedule-times { width: 170px; }
   #interval-hours { width: 78px; }
   .hidden { display: none !important; }
+  button.small { padding: 5px 10px; font-size: 12px; }
   .hint { color: var(--muted); font-size: 12px; }
   button, .btn {
     appearance: none; cursor: pointer; border-radius: 10px;
@@ -271,6 +272,15 @@
         <label>丢包上限 <input type="number" id="max-loss" min="0" max="100" step="1" value="10" oninput="onFieldChange()"> %</label>
         <label>延迟线程 <input type="number" id="latency-threads" min="1" max="1000" value="50" oninput="onFieldChange()"></label>
         <label>延迟次数 <input type="number" id="latency-tests" min="1" max="20" value="3" oninput="onFieldChange()"></label>
+      </div>
+      <div class="settings-row">
+        <label>延迟地址 <input type="text" id="latency-url" style="width:260px" oninput="onFieldChange()"></label>
+        <button class="ghost small" onclick="restoreDefaultUrl('latency-url')">默认</button>
+      </div>
+      <div class="settings-row">
+        <label>下载地址 <input type="text" id="download-url" style="width:260px" oninput="onFieldChange()"></label>
+        <button class="ghost small" onclick="restoreDefaultUrl('download-url')">默认</button>
+        <span class="hint">改错时点「默认」恢复；两个地址都可自定义</span>
       </div>
       <div class="settings-row">
         <label>最低速度 <input type="number" id="min-speed" min="0" max="10000" step="0.1" value="0.5" oninput="onFieldChange()"> MB/s</label>
@@ -463,6 +473,9 @@ function applySettingsData(data, force = false) {
       mode: data.mode || 'httping',
       port: Number(data.port || 443),
       port_options: Array.isArray(data.port_options) ? data.port_options : [443, 2053, 2083, 2087, 2096, 8443],
+      latency_url: data.latency_url || '',
+      download_url: data.download_url || '',
+      default_urls: data.default_urls || { latency_url: 'https://cf.xiu2.xyz/url', download_url: 'https://cf.xiu2.xyz/url' },
       latency_threads: Number(data.latency_threads || 50),
       latency_tests: Number(data.latency_tests || 3),
       max_latency_ms: data.max_latency_ms === null || data.max_latency_ms === undefined ? '' : Number(data.max_latency_ms),
@@ -522,6 +535,8 @@ function renderSettings() {
   portSelect.disabled = scanning;
   setValue('max-latency', fmtNumber(draft.max_latency_ms ?? 300));
   setValue('max-loss', String(Math.round(Number(draft.max_loss_rate ?? 0.1) * 100)));
+  setValue('latency-url', draft.latency_url || '');
+  setValue('download-url', draft.download_url || '');
   setValue('download-seconds', fmtNumber(draft.download_seconds || 8));
   setValue('min-speed', fmtNumber(draft.min_speed_mbs ?? 0.5));
   setValue('latency-threads', fmtNumber(draft.latency_threads || 50));
@@ -588,6 +603,16 @@ function numberOrBlank(id) {
   return Number.isFinite(value) ? value : '';
 }
 
+function restoreDefaultUrl(id) {
+  if (!state.draft) return;
+  if (state.status && state.status.status === 'scanning') return;
+  const defaults = state.draft.default_urls || {};
+  const value = id === 'latency-url' ? defaults.latency_url : defaults.download_url;
+  document.getElementById(id).value = value || '';
+  onFieldChange();
+  renderSettings();
+}
+
 function onFieldChange() {
   if (!state.draft) return;
   if (state.status && state.status.status === 'scanning') return;
@@ -600,6 +625,8 @@ function onFieldChange() {
   const speed = numberOrBlank('min-speed');
   state.draft.max_latency_ms = latency === '' ? 300 : latency;
   state.draft.max_loss_rate = lossPct === '' ? 0.1 : Number(lossPct) / 100;
+  state.draft.latency_url = document.getElementById('latency-url').value.trim();
+  state.draft.download_url = document.getElementById('download-url').value.trim();
   state.draft.download_seconds = Number(document.getElementById('download-seconds').value || 8);
   state.draft.min_speed_mbs = speed === '' ? 0.5 : speed;
   state.draft.latency_threads = Number(document.getElementById('latency-threads').value || 50);
@@ -648,6 +675,8 @@ async function saveSettings(startScan = true) {
       ip_version: d.ip_version,
       mode: d.mode,
       port: d.port,
+      latency_url: d.latency_url,
+      download_url: d.download_url,
       latency_threads: d.latency_threads,
       latency_tests: d.latency_tests,
       max_latency_ms: d.max_latency_ms,

@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "schedule": {
     "enabled": true,
     "mode": "daily",
@@ -19,12 +19,12 @@
     "timeout_minutes": 90,
     "latency_threads": 50,
     "latency_tests": 3,
-    "max_latency_ms": 300,
+    "max_latency_ms": 1000,
     "max_loss_rate": 0.1,
     "download_seconds": 8,
     "min_speed_mbs": 0.5,
-    "latency_url": "https://www.gstatic.com/generate_204",
-    "download_url": "https://speed.cloudflare.com/__down?bytes=100000000"
+    "latency_url": "https://cf.xiu2.xyz/url",
+    "download_url": "https://cf.xiu2.xyz/url"
   },
   "storage": {
     "retain_days": 30,

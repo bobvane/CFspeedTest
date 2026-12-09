@@ -13,13 +13,13 @@ log = logging.getLogger(__name__)
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 # 固定测速地址：延迟用 204 探测，下载用 Cloudflare 测速接口。
-LATENCY_URL = "https://www.gstatic.com/generate_204"
-DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=100000000"
+LATENCY_URL = "https://cf.xiu2.xyz/url"
+DOWNLOAD_URL = "https://cf.xiu2.xyz/url"
 # CF 常用 HTTPS 端口，Web 下拉可选。
 PORT_OPTIONS = [443, 2053, 2083, 2087, 2096, 8443]
 
 DEFAULTS: dict[str, Any] = {
-    "version": 4,
+    "version": 5,
     "schedule": {
         "enabled": True,
         "mode": "daily",
@@ -37,13 +37,13 @@ DEFAULTS: dict[str, Any] = {
         "timeout_minutes": 90,
         "latency_threads": 50,
         "latency_tests": 3,
-        "max_latency_ms": 300,
+        "max_latency_ms": 1000,
         "max_loss_rate": 0.1,
         "download_seconds": 8,
         "min_speed_mbs": 0.5,
         # 延迟与下载地址固定，不在 Web 暴露。
-        "latency_url": "https://www.gstatic.com/generate_204",
-        "download_url": "https://speed.cloudflare.com/__down?bytes=100000000",
+        "latency_url": "https://cf.xiu2.xyz/url",
+        "download_url": "https://cf.xiu2.xyz/url",
     },
     "storage": {"retain_days": 30, "keep_runs": 0},
     "web": {"enabled": True, "host": "0.0.0.0", "port": 1515, "token": ""},
@@ -139,10 +139,13 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     scan["latency_threads"] = _as_int(scan.get("latency_threads"), 50, 1, 1000)
     scan["latency_tests"] = _as_int(scan.get("latency_tests"), 3, 1, 20)
     scan["download_seconds"] = _as_int(scan.get("download_seconds"), 8, 1, 120)
-    # v0.1.8 起延迟/下载地址固定，不再从 Web 或旧配置读取。
+    # 延迟/下载地址可在 Web 修改，留空或非法时回退默认值。
     scan.pop("url", None)
-    scan["latency_url"] = LATENCY_URL
-    scan["download_url"] = DOWNLOAD_URL
+    for key, default in (("latency_url", LATENCY_URL), ("download_url", DOWNLOAD_URL)):
+        value = str(scan.get(key) or "").strip()
+        if not re.match(r"^https?://", value):
+            value = default
+        scan[key] = value
     scan["candidate_file"] = str(scan.get("candidate_file") or "")
     for key in ("min_speed_mbs", "max_latency_ms", "max_loss_rate"):
         value = scan.get(key)

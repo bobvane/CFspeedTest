@@ -17,7 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import __version__
-from .config import DEFAULTS, PORT_OPTIONS, TIME_RE, load_config
+from .config import DEFAULTS, DOWNLOAD_URL, LATENCY_URL, PORT_OPTIONS, TIME_RE, load_config
 from .dnsupdate import update_dns
 from .notify import send as send_notify
 from .scanner import Scanner
@@ -372,6 +372,9 @@ class Service:
                 "mode": scan.get("mode", "httping"),
                 "port": scan.get("port", 443),
                 "port_options": list(PORT_OPTIONS),
+                "latency_url": scan.get("latency_url", LATENCY_URL),
+                "download_url": scan.get("download_url", DOWNLOAD_URL),
+                "default_urls": {"latency_url": LATENCY_URL, "download_url": DOWNLOAD_URL},
                 "latency_threads": scan.get("latency_threads", 50),
                 "latency_tests": scan.get("latency_tests", 3),
                 "max_latency_ms": scan.get("max_latency_ms"),
@@ -420,6 +423,17 @@ class Service:
             port = int(payload.get("port", 443))
             if port not in PORT_OPTIONS:
                 return False, "端口只能从常用 HTTPS 端口中选择"
+
+            def url_value(name: str, default: str) -> str:
+                value = str(payload.get(name) or "").strip()
+                if not value:
+                    return default
+                if not re.match(r"^https?://", value):
+                    raise ValueError(f"{name} 必须以 http:// 或 https:// 开头")
+                return value
+
+            latency_url = url_value("latency_url", LATENCY_URL)
+            download_url = url_value("download_url", DOWNLOAD_URL)
             latency_threads = int(payload.get("latency_threads", 50))
             if not 1 <= latency_threads <= 1000:
                 return False, "延迟线程必须在 1~1000 之间"
@@ -482,6 +496,8 @@ class Service:
         new_cfg["scan"]["top_n"] = count
         new_cfg["scan"]["mode"] = scan_mode
         new_cfg["scan"]["port"] = port
+        new_cfg["scan"]["latency_url"] = latency_url
+        new_cfg["scan"]["download_url"] = download_url
         new_cfg["scan"].pop("url", None)
         new_cfg["scan"]["latency_threads"] = latency_threads
         new_cfg["scan"]["latency_tests"] = latency_tests

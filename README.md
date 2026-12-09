@@ -246,7 +246,7 @@ tag 推送后，`docker` 工作流会：
 - `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
-当前版本：`v0.1.8`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+当前版本：`v0.1.9`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ### 5.6 上游 CFST 版本自动检查
 
@@ -327,19 +327,20 @@ Web 页面可以直接修改这些定时设置，修改后不需要手动编辑�
 | `timeout_minutes` | `90` | 单个阶段超时（延迟/下载各一次） |
 | `latency_threads` | `50` | 延迟测速线程数（CFST `-n`，1~1000） |
 | `latency_tests` | `3` | 每个 IP 的延迟测速次数（CFST `-t`，1~20） |
-| `max_latency_ms` | `300` | 平均延迟上限（CFST `-tl`） |
+| `max_latency_ms` | `1000` | 平均延迟上限（CFST `-tl`） |
 | `max_loss_rate` | `0.1` | 丢包率上限（CFST `-tlr`，0~1） |
 | `download_seconds` | `8` | 单个 IP 下载测速最长时间（CFST `-dt`，1~120 秒） |
 | `min_speed_mbs` | `0.5` | 最低下载速度（CFST `-sl`），低于该值的 IP 不进入最终列表 |
-| `latency_url` | `https://www.gstatic.com/generate_204` | 延迟测速地址，固定值，不在 Web 显示 |
-| `download_url` | `https://speed.cloudflare.com/__down?bytes=100000000` | 下载测速地址，固定值，不在 Web 显示 |
+| `latency_url` | `https://cf.xiu2.xyz/url` | 延迟测速地址，可在 Web 修改，旁边有「默认」按钮 |
+| `download_url` | `https://cf.xiu2.xyz/url` | 下载测速地址，可在 Web 修改，旁边有「默认」按钮 |
 
 **为什么分成两个地址：**
 
 CFST 只有一个 `-url`，但延迟测速和下载测速的诉求不同：
 
-- `generate_204` 只返回 204 空响应，适合测延迟，但不适合测下载速度
-- `speed.cloudflare.com/__down?bytes=100000000` 是 Cloudflare 官方测速接口，能持续返回数据，适合测下载
+- 默认两个地址都是 `https://cf.xiu2.xyz/url`，实测可用
+- 你也可以改成自建地址：延迟用一个稳定的 204 地址，下载用一个大文件地址
+- 如果改错或地址失效，点输入框旁的「默认」按钮即可恢复
 
 所以程序分两阶段执行：
 

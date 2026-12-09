@@ -196,7 +196,7 @@ class ScannerTests(unittest.TestCase):
         self.assertIn("-dd", latency_cmd)
         self.assertEqual(
             latency_cmd[latency_cmd.index("-url") + 1],
-            "https://www.gstatic.com/generate_204",
+            "https://cf.xiu2.xyz/url",
         )
 
         download_cmd = scanner._build_download_command(cfg["scan"])
@@ -207,7 +207,7 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(download_cmd[download_cmd.index("-o") + 1], "download.csv")
         self.assertEqual(
             download_cmd[download_cmd.index("-url") + 1],
-            "https://speed.cloudflare.com/__down?bytes=100000000",
+            "https://cf.xiu2.xyz/url",
         )
 
     def test_tcping_omits_httping(self):
