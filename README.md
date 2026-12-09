@@ -173,7 +173,7 @@ build:
 > - Docker Hub 仓库 `cfspeedtest` 还没有创建，且自动创建被 Token 权限拒绝；
 > - Token 属于另一个账号，和 `DOCKERHUB_USERNAME` 不匹配。
 >
-> 重新生成一个 **Read & Write** 的 Personal Access Token，确认用户名和仓库归属后再运行一次。
+> 如果日志出现 `自动创建 Docker Hub 仓库失败（HTTP 403）`，说明认证成功但 Token 没有写权限，或 Docker Hub 不允许用 PAT 建仓。请手动创建 `cfspeedtest` 仓库，并把 Token 换成 **Read & Write** 后再运行。Docker Hub 未就绪时工作流会先跳过它，不会阻塞 GHCR 和 GitHub Release。
 
 > 添加 Secrets 不会自动补跑之前的构建。填好两个 Secret 后，请到 `Actions → docker → Run workflow` 手动触发一次，才会把镜像同步到 Docker Hub。
 >

@@ -26,7 +26,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Check Docker Hub secrets
         id: hub
@@ -36,7 +36,7 @@ jobs:
         run: |
           if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "检测到 Docker Hub Secrets，仓库：${DOCKERHUB_USERNAME}/cfspeedtest"
+            echo "检测到 Docker Hub Secrets，仓库：${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "未配置 Docker Hub Secrets，只发布 GHCR，跳过 Docker Hub。"
@@ -47,56 +47,77 @@ jobs:
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - name: Ensure Docker Hub repository
+        id: dockerhub
         if: steps.hub.outputs.enabled == 'true'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          ready=false
+          reason=""
           auth_json=$(mktemp)
-          trap 'rm -f "$auth_json" /tmp/dockerhub-repo.json /tmp/dockerhub-create.json' EXIT
+          trap 'rm -f "$auth_json" /tmp/dockerhub-repo.json /tmp/dockerhub-create.json /tmp/dockerhub-create-legacy.json' EXIT
 
           auth_body=$(IDENTIFIER="$DOCKERHUB_USERNAME" SECRET="$DOCKERHUB_TOKEN" jq -n '{identifier:env.IDENTIFIER,secret:env.SECRET}')
           auth_code=$(printf '%s' "$auth_body" | curl -sS -o "$auth_json" -w '%{http_code}' \
             -X POST "https://hub.docker.com/v2/auth/token" \
             -H 'Content-Type: application/json' --data-binary @-)
-          if [ "$auth_code" != "200" ]; then
-            echo "::error::Docker Hub 认证失败（HTTP ${auth_code}）。请确认 DOCKERHUB_USERNAME 是 Docker Hub 用户名（不是邮箱），DOCKERHUB_TOKEN 是有效的 Personal Access Token，且权限为 Read & Write。"
-            exit 1
-          fi
-          hub_token=$(jq -r '.access_token // empty' "$auth_json")
-          if [ -z "$hub_token" ]; then
-            echo "::error::Docker Hub 认证成功但没有返回 access_token。"
-            exit 1
-          fi
 
-          repo_url="https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories/${DOCKERHUB_REPO}"
-          repo_code=$(curl -sS -o /tmp/dockerhub-repo.json -w '%{http_code}' \
-            -H "Authorization: Bearer ${hub_token}" "$repo_url")
-          if [ "$repo_code" = "404" ]; then
-            echo "Docker Hub 仓库 ${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO} 不存在，尝试自动创建 public 仓库..."
-            create_body=$(NAMESPACE="$DOCKERHUB_USERNAME" NAME="$DOCKERHUB_REPO" jq -n \
-              '{namespace:env.NAMESPACE,name:env.NAME,is_private:false,registry:"docker.io",description:"Cloudflare preferred IP speed test for NAS"}')
-            create_code=$(printf '%s' "$create_body" | curl -sS -o /tmp/dockerhub-create.json -w '%{http_code}' \
-              -X POST "https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories" \
-              -H "Authorization: Bearer ${hub_token}" \
-              -H 'Content-Type: application/json' --data-binary @-)
-            if [ "$create_code" != "201" ]; then
-              repo_code=$(curl -sS -o /dev/null -w '%{http_code}' \
+          if [ "$auth_code" != "200" ]; then
+            reason="Docker Hub 认证失败（HTTP ${auth_code}），请检查用户名和 Personal Access Token"
+          else
+            hub_token=$(jq -r '.access_token // empty' "$auth_json")
+            if [ -z "$hub_token" ]; then
+              reason="Docker Hub 认证成功但没有返回 access_token"
+            else
+              repo_url="https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories/${DOCKERHUB_REPO}"
+              repo_code=$(curl -sS -o /tmp/dockerhub-repo.json -w '%{http_code}' \
                 -H "Authorization: Bearer ${hub_token}" "$repo_url")
-              if [ "$repo_code" != "200" ]; then
-                echo "::error::自动创建 Docker Hub 仓库失败（HTTP ${create_code}）。请先手动创建 https://hub.docker.com/repositories 下的 ${DOCKERHUB_REPO} 仓库，或检查 Token 是否有 Read & Write 权限。"
-                cat /tmp/dockerhub-create.json || true
-                exit 1
+
+              if [ "$repo_code" = "200" ]; then
+                ready=true
+              elif [ "$repo_code" = "404" ]; then
+                echo "Docker Hub 仓库 ${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO} 不存在，尝试自动创建 public 仓库..."
+                create_body=$(NAMESPACE="$DOCKERHUB_USERNAME" NAME="$DOCKERHUB_REPO" jq -n \
+                  '{namespace:env.NAMESPACE,name:env.NAME,is_private:false,registry:"docker.io",description:"Cloudflare preferred IP speed test for NAS"}')
+                create_code=$(printf '%s' "$create_body" | curl -sS -o /tmp/dockerhub-create.json -w '%{http_code}' \
+                  -X POST "https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories" \
+                  -H "Authorization: Bearer ${hub_token}" \
+                  -H 'Content-Type: application/json' --data-binary @-)
+
+                if [ "$create_code" != "201" ]; then
+                  echo "新 API 创建失败（HTTP ${create_code}），尝试旧版 Docker Hub API..."
+                  legacy_code=$(printf '%s' "$create_body" | curl -sS -o /tmp/dockerhub-create-legacy.json -w '%{http_code}' \
+                    -X POST "https://hub.docker.com/v2/repositories/" \
+                    -H "Authorization: Bearer ${hub_token}" \
+                    -H 'Content-Type: application/json' --data-binary @-)
+                  if [ "$legacy_code" = "201" ] || [ "$legacy_code" = "200" ]; then
+                    create_code=201
+                  fi
+                fi
+
+                repo_code=$(curl -sS -o /dev/null -w '%{http_code}' \
+                  -H "Authorization: Bearer ${hub_token}" "$repo_url")
+                if [ "$repo_code" = "200" ]; then
+                  ready=true
+                  sleep 2
+                else
+                  reason="仓库不存在且自动创建失败（新 API ${create_code}），请手动创建 https://hub.docker.com/repositories 下的 ${DOCKERHUB_REPO}，并确认 Token 有 Read & Write 权限"
+                fi
+              else
+                reason="无法访问 Docker Hub 仓库 ${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}（HTTP ${repo_code}），请检查用户名和 Token 权限"
               fi
             fi
-            sleep 2
-          elif [ "$repo_code" != "200" ]; then
-            echo "::error::无法访问 Docker Hub 仓库 ${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}（HTTP ${repo_code}）。请确认用户名与 Token 匹配，并检查 Token 权限。"
-            cat /tmp/dockerhub-repo.json || true
-            exit 1
           fi
-          echo "Docker Hub 仓库准备完成：${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}"
+
+          echo "ready=${ready}" >> "$GITHUB_OUTPUT"
+          echo "reason=${reason}" >> "$GITHUB_OUTPUT"
+          if [ "$ready" = "true" ]; then
+            echo "Docker Hub 仓库准备完成：${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}"
+          else
+            echo "::warning::Docker Hub 未就绪，将只发布 GHCR：${reason}"
+          fi
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -139,16 +160,20 @@ jobs:
           provenance: false
 
       - name: Login to Docker Hub
-        if: steps.hub.outputs.enabled == 'true'
+        id: dockerhub-login
+        if: steps.dockerhub.outputs.ready == 'true'
+        continue-on-error: true
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Mirror tags to Docker Hub
-        if: steps.hub.outputs.enabled == 'true'
+        id: dockerhub-mirror
+        if: steps.dockerhub.outputs.ready == 'true'
+        continue-on-error: true
         env:
-          DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/cfspeedtest
+          DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.DOCKERHUB_REPO }}
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
@@ -160,20 +185,39 @@ jobs:
             docker buildx imagetools create --tag "${DOCKERHUB_IMAGE}:${tag}" "${ref}"
           done
 
+      - name: Docker Hub result
+        if: steps.hub.outputs.enabled == 'true'
+        env:
+          READY: ${{ steps.dockerhub.outputs.ready }}
+          REASON: ${{ steps.dockerhub.outputs.reason }}
+          LOGIN: ${{ steps.dockerhub-login.outcome }}
+          MIRROR: ${{ steps.dockerhub-mirror.outcome }}
+        run: |
+          if [ "${READY}" = "true" ] && [ "${LOGIN}" = "success" ] && [ "${MIRROR}" = "success" ]; then
+            echo "Docker Hub 镜像同步成功。"
+          else
+            echo "::warning::Docker Hub 未同步：ready=${READY}, login=${LOGIN}, mirror=${MIRROR}, reason=${REASON}"
+          fi
+
       - name: Summary
         env:
           DOCKERHUB_ENABLED: ${{ steps.hub.outputs.enabled }}
-          DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/cfspeedtest
+          DOCKERHUB_READY: ${{ steps.dockerhub.outputs.ready }}
+          DOCKERHUB_REASON: ${{ steps.dockerhub.outputs.reason }}
+          DOCKERHUB_MIRROR: ${{ steps.dockerhub-mirror.outcome }}
+          DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.DOCKERHUB_REPO }}
         run: |
           {
             echo "### 镜像构建完成"
             echo ""
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
-            if [ "${DOCKERHUB_ENABLED}" = "true" ]; then
-              echo "${DOCKERHUB_IMAGE}:latest"
-            else
+            if [ "${DOCKERHUB_ENABLED}" != "true" ]; then
               echo "Docker Hub: 未配置 Secrets，已跳过"
+            elif [ "${DOCKERHUB_READY}" = "true" ] && [ "${DOCKERHUB_MIRROR}" = "success" ]; then
+              echo "${DOCKERHUB_IMAGE}:latest (Docker Hub 已同步)"
+            else
+              echo "Docker Hub: 未同步（ready=${DOCKERHUB_READY}, mirror=${DOCKERHUB_MIRROR}, ${DOCKERHUB_REASON}）"
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -186,7 +230,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
