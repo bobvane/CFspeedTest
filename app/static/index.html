@@ -255,14 +255,13 @@
 
   <div class="toolbar">
     <button class="primary" id="scan-btn" onclick="triggerScan()">立即测速</button>
+    <button class="ghost danger" id="stop-btn" onclick="stopScan()" disabled>停止测速</button>
     <button onclick="refresh(true)">刷新数据</button>
-    <button class="ghost" id="log-btn" onclick="toggleLog()">运行日志</button>
-    <a class="btn ghost" href="/files/latest.json" target="_blank" rel="noopener">latest.json</a>
   </div>
 
   <section class="panel" id="settings-panel">
     <div class="panel-head">
-      <h2>测速地区</h2>
+      <h2>设置</h2>
       <span class="tag" id="settings-summary">加载中…</span>
       <div class="links">
         <button class="ghost" id="settings-save-only" onclick="saveSettings(false)">保存设置</button>
@@ -285,6 +284,16 @@
           </select>
         </label>
         <span class="hint">指定地区模式：每个地区各保留 N 个；全部地区模式：总共保留 N 个</span>
+      </div>
+      <div class="settings-row">
+        <label>IP 协议
+          <select id="ip-version" onchange="onIpVersionChange()">
+            <option value="ipv4">IPv4（默认）</option>
+            <option value="both">IPv4 + IPv6</option>
+            <option value="ipv6">仅 IPv6</option>
+          </select>
+        </label>
+        <span class="hint">IPv6 默认关闭；同时测会增加约一倍耗时，需要 NAS 有原生 IPv6</span>
       </div>
       <div class="settings-row">
         <label><input type="checkbox" id="schedule-enabled" onchange="onScheduleChange()"> 启用定时扫描</label>
@@ -344,13 +353,13 @@
     </div>
   </section>
 
-  <section class="panel" id="log-panel" hidden>
+  <section class="panel" id="log-panel">
     <div class="panel-head">
       <h2>运行日志</h2>
-      <span class="tag" id="log-meta">最近 120 行</span>
-      <div class="links"><button class="ghost" onclick="toggleLog()">收起</button></div>
+      <span class="tag" id="log-meta">点击按钮查看</span>
+      <div class="links"><button class="ghost" id="log-toggle-btn" onclick="toggleLog()">显示日志</button></div>
     </div>
-    <pre id="log-content">等待日志…</pre>
+    <pre id="log-content" hidden>等待日志…</pre>
   </section>
 
   <footer>
@@ -461,6 +470,7 @@ function applySettingsData(data, force = false) {
       region_mode: data.region_mode || 'all',
       regions: [...(data.regions || [])],
       per_region_top_n: Number(data.per_region_top_n || 10),
+      ip_version: data.ip_version || 'ipv4',
       schedule_enabled: Boolean(data.schedule_enabled),
       schedule_mode: data.schedule_mode || 'daily',
       schedule_times: [...(data.schedule_times || [])],
@@ -504,6 +514,10 @@ function renderSettings() {
   }
   select.value = String(count);
   select.disabled = scanning;
+
+  const ipVersion = document.getElementById('ip-version');
+  ipVersion.value = draft.ip_version || 'ipv4';
+  ipVersion.disabled = scanning;
 
   const selectedNames = (settings.region_groups || [])
     .filter(group => state.selectedRegions.has(group.id))
@@ -584,6 +598,13 @@ function onRegionCountChange(value) {
   renderSettings();
 }
 
+function onIpVersionChange() {
+  if (!state.draft) return;
+  state.draft.ip_version = document.getElementById('ip-version').value;
+  state.settingsDirty = true;
+  renderSettings();
+}
+
 function toggleRegion(id) {
   if (!state.draft || state.draft.region_mode !== 'selected') return;
   if (state.status && state.status.status === 'scanning') return;
@@ -638,6 +659,7 @@ async function saveSettings(startScan = true) {
       region_mode: state.draft.region_mode,
       regions: [...state.selectedRegions],
       per_region_top_n: state.draft.per_region_top_n,
+      ip_version: state.draft.ip_version,
       schedule_enabled: scheduleEnabled,
       schedule_mode: scheduleMode,
       schedule_times: times,
@@ -732,6 +754,7 @@ function renderStatus() {
       ? `已运行 ${fmtDuration(elapsed)} · 触发：${triggerLabel(s.trigger)}${regionText}`
       : `触发：${triggerLabel(s.trigger)}${regionText}`;
     document.getElementById('scan-btn').disabled = true;
+    document.getElementById('stop-btn').disabled = false;
     const scanButton = document.getElementById('scan-btn');
     if (scanButton.dataset.mode !== 'scanning') {
       scanButton.dataset.mode = 'scanning';
@@ -746,6 +769,7 @@ function renderStatus() {
       : (s.queue_size ? `队列中有 ${s.queue_size} 个任务${regionText}` : `等待下一次任务${regionText}`);
     const scanButton = document.getElementById('scan-btn');
     scanButton.disabled = false;
+    document.getElementById('stop-btn').disabled = true;
     if (scanButton.dataset.mode !== 'idle') {
       scanButton.dataset.mode = 'idle';
       scanButton.textContent = '立即测速';
@@ -968,6 +992,24 @@ async function triggerScan() {
   }
 }
 
+async function stopScan() {
+  const button = document.getElementById('stop-btn');
+  button.disabled = true;
+  try {
+    const result = await postWithToken('/api/scan/stop');
+    if (result.response.ok) {
+      toast('已请求停止测速');
+      await refresh(false);
+    } else {
+      toast((result.data && result.data.error) || `停止失败（${result.response.status}）`);
+      button.disabled = false;
+    }
+  } catch (error) {
+    toast('停止失败：' + error.message);
+    button.disabled = false;
+  }
+}
+
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -994,8 +1036,13 @@ function copyAll(version, groupId) {
 
 function toggleLog() {
   state.logOpen = !state.logOpen;
-  document.getElementById('log-panel').hidden = !state.logOpen;
-  if (state.logOpen) refreshLog();
+  document.getElementById('log-content').hidden = !state.logOpen;
+  const button = document.getElementById('log-toggle-btn');
+  if (button) button.textContent = state.logOpen ? '收起日志' : '显示日志';
+  if (state.logOpen) {
+    refreshLog();
+    document.getElementById('log-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 
 async function refreshLog() {

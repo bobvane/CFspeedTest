@@ -16,14 +16,14 @@ log = logging.getLogger(__name__)
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 DEFAULTS: dict[str, Any] = {
-    "version": 1,
+    "version": 2,
     "schedule": {
         "enabled": True,
         "mode": "daily",
         "times": ["04:15"],
         "interval_hours": 6,
         "timezone": "Asia/Shanghai",
-        "run_on_start": True,
+        "run_on_start": False,
     },
     "scan": {
         "ip_version": "ipv4",
@@ -111,7 +111,7 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     schedule["times"] = sorted(set(cleaned)) or list(DEFAULTS["schedule"]["times"])
     schedule["timezone"] = str(schedule.get("timezone") or "Asia/Shanghai")
     schedule["enabled"] = bool(schedule.get("enabled", True))
-    schedule["run_on_start"] = bool(schedule.get("run_on_start", True))
+    schedule["run_on_start"] = bool(schedule.get("run_on_start", False))
     mode = str(schedule.get("mode") or "daily").lower()
     if mode not in ("daily", "interval"):
         log.warning("schedule.mode 只支持 daily / interval，已回退为 daily")
@@ -216,7 +216,13 @@ def load_config(data_dir: Path, template_path: Path) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - 配置文件错误时仍要能启动
         log.error("读取配置文件失败，将使用默认配置：%s（%s）", config_path, exc)
 
+    user_version = _as_int(user_cfg.get("version"), 1, 1, 999)
     cfg = _normalize(_deep_merge(DEFAULTS, user_cfg))
+    if user_version < 2:
+        # v2 起默认不在容器启动时自动测速，避免打开页面就开始跑。
+        cfg["schedule"]["run_on_start"] = False
+        log.info("配置版本 %s -> 2：已关闭启动自动测速（run_on_start=false）", user_version)
+    cfg["version"] = 2
 
     # 常用环境变量覆盖，方便 docker compose 快速调整。
     if os.environ.get("CFIP_WEB_TOKEN"):

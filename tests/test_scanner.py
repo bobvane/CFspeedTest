@@ -5,6 +5,8 @@ import csv
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -211,6 +213,20 @@ class ScannerTests(unittest.TestCase):
         self.assertTrue((self.data_dir / "latest" / "result-ipv4-japan.csv").exists())
         combined = (self.data_dir / "latest" / "best.txt").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(combined), 4)
+
+    def test_stop_scan(self):
+        cfg = make_config(ip_version="ipv4")
+        scanner = self.scanner(cfg)
+        result: dict = {}
+        with mock.patch.dict(os.environ, {"FAKE_CFST_SLEEP": "5"}):
+            thread = threading.Thread(target=lambda: result.setdefault("summary", scanner.run("manual")))
+            thread.start()
+            time.sleep(0.7)
+            scanner.request_stop()
+            thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(result["summary"].get("cancelled"))
+        self.assertFalse(result["summary"].get("ok"))
 
     def test_failure_is_reported(self):
         cfg = make_config(ip_version="ipv4")

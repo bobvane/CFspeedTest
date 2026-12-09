@@ -48,6 +48,7 @@ class Scanner:
         self.history_dir.mkdir(parents=True, exist_ok=True)
         self._process_lock = threading.Lock()
         self._process: subprocess.Popen | None = None
+        self._stop_event = threading.Event()
 
     # ------------------------------------------------------------------ 运行
 
@@ -98,6 +99,8 @@ class Scanner:
         )
 
         for version in versions:
+            if self._stop_event.is_set():
+                break
             info = self._run_version(run_dir, version, groups, selected_mode, listener)
             summary["versions"][version] = info
             summary["best"][version] = (
@@ -108,8 +111,13 @@ class Scanner:
         summary["finished_at"] = finished.isoformat(timespec="seconds")
         summary["duration_seconds"] = round((finished - started).total_seconds(), 1)
         summary["ok"] = any(info.get("ok") for info in summary["versions"].values())
-        errors = [info.get("error") for info in summary["versions"].values() if info.get("error")]
-        summary["error"] = "; ".join(errors) if errors else None
+        if self._stop_event.is_set():
+            summary["cancelled"] = True
+            summary["ok"] = False
+            summary["error"] = "用户已停止测速"
+        else:
+            errors = [info.get("error") for info in summary["versions"].values() if info.get("error")]
+            summary["error"] = "; ".join(errors) if errors else None
 
         self._emit(
             listener,
@@ -142,7 +150,9 @@ class Scanner:
         self._emit(listener, {"event": "version_start", "version": version})
 
         group_infos = [
-            self._run_group(vroot, version, group, selected_mode, listener) for group in groups
+            self._run_group(vroot, version, group, selected_mode, listener)
+            for group in groups
+            if not self._stop_event.is_set()
         ]
 
         combined: list[dict[str, Any]] = []
@@ -238,31 +248,35 @@ class Scanner:
                 shlex_join(cmd),
             )
             returncode, timed_out = self._exec(cmd, gdir, log_path, f"{version}/{group['id']}", listener)
-            rows = parse_result_csv(result_path)
-            info["total_rows"] = len(rows)
-            top_n = scan_cfg["per_region_top_n"] if selected_mode else scan_cfg["top_n"]
-            info["best"] = select_best(
-                rows,
-                top_n,
-                min_speed_mbs=scan_cfg.get("min_speed_mbs"),
-                max_latency_ms=scan_cfg.get("max_latency_ms"),
-                max_loss_rate=scan_cfg.get("max_loss_rate"),
-            )
-            download_enabled = "-dd" not in scan_cfg["cfst_args"]
-            if rows and download_enabled and not any(row["speed_mbs"] > 0 for row in rows):
-                info["warning"] = (
-                    "下载测速结果全部为 0.00 MB/s，当前列表仅按延迟排序；"
-                    "请检查测速地址、网络连通性或是否走了代理。"
+            if self._stop_event.is_set():
+                info["error"] = "用户已停止测速"
+                info["ok"] = False
+            else:
+                rows = parse_result_csv(result_path)
+                info["total_rows"] = len(rows)
+                top_n = scan_cfg["per_region_top_n"] if selected_mode else scan_cfg["top_n"]
+                info["best"] = select_best(
+                    rows,
+                    top_n,
+                    min_speed_mbs=scan_cfg.get("min_speed_mbs"),
+                    max_latency_ms=scan_cfg.get("max_latency_ms"),
+                    max_loss_rate=scan_cfg.get("max_loss_rate"),
                 )
-            if timed_out:
-                info["error"] = f"测速超时（>{scan_cfg['timeout_minutes']} 分钟）"
-            elif returncode != 0:
-                info["error"] = f"CFST 退出码 {returncode}，详见 {version}/{group['id']}/cfst.log"
-            elif not rows:
-                info["error"] = "没有解析到任何测速结果（检查测速地址/网络/是否走了代理）"
-            elif not info["best"]:
-                info["error"] = "测速完成但没有满足过滤条件的 IP（可放宽 -tl/-tlr/-sl）"
-            info["ok"] = bool(info["best"]) and not timed_out and returncode == 0
+                download_enabled = "-dd" not in scan_cfg["cfst_args"]
+                if rows and download_enabled and not any(row["speed_mbs"] > 0 for row in rows):
+                    info["warning"] = (
+                        "下载测速结果全部为 0.00 MB/s，当前列表仅按延迟排序；"
+                        "请检查测速地址、网络连通性或是否走了代理。"
+                    )
+                if timed_out:
+                    info["error"] = f"测速超时（>{scan_cfg['timeout_minutes']} 分钟）"
+                elif returncode != 0:
+                    info["error"] = f"CFST 退出码 {returncode}，详见 {version}/{group['id']}/cfst.log"
+                elif not rows:
+                    info["error"] = "没有解析到任何测速结果（检查测速地址/网络/是否走了代理）"
+                elif not info["best"]:
+                    info["error"] = "测速完成但没有满足过滤条件的 IP（可放宽 -tl/-tlr/-sl）"
+                info["ok"] = bool(info["best"]) and not timed_out and returncode == 0
         except Exception as exc:  # noqa: BLE001 - 单个地区失败不影响其他地区
             info["error"] = str(exc)
             log.exception("version=%s group=%s 测速失败", version, group["id"])
@@ -412,6 +426,18 @@ class Scanner:
         if process is not None and process.poll() is None:
             log.warning("服务停止，正在终止当前 CFST 进程")
             self._terminate(process)
+
+    def request_stop(self) -> None:
+        """用户点击停止：设置停止标记并终止当前 CFST。"""
+        self._stop_event.set()
+        with self._process_lock:
+            process = self._process
+        if process is not None and process.poll() is None:
+            log.warning("用户停止测速，正在终止当前 CFST 进程")
+            self._terminate(process)
+
+    def reset_stop(self) -> None:
+        self._stop_event.clear()
 
     def _read_output(
         self,

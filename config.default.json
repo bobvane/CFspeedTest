@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "schedule": {
     "enabled": true,
     "mode": "daily",
@@ -8,7 +8,7 @@
     ],
     "interval_hours": 6,
     "timezone": "Asia/Shanghai",
-    "run_on_start": true
+    "run_on_start": false
   },
   "scan": {
     "ip_version": "ipv4",

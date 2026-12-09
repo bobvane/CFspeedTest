@@ -65,7 +65,13 @@ class CfipHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
         service = self.server.service
-        allowed = ("/api/scan", "/api/settings", "/api/history/delete", "/api/history/clear")
+        allowed = (
+            "/api/scan",
+            "/api/scan/stop",
+            "/api/settings",
+            "/api/history/delete",
+            "/api/history/clear",
+        )
         if parsed.path not in allowed:
             self._discard_body()
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
@@ -124,6 +130,15 @@ class CfipHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "removed": result})
             return
 
+        if parsed.path == "/api/scan/stop":
+            self._discard_body()
+            ok, error = service.stop_scan()
+            if not ok:
+                self._send_json({"ok": False, "error": error}, HTTPStatus.CONFLICT)
+                return
+            self._send_json({"ok": True, "stopping": True}, HTTPStatus.ACCEPTED)
+            return
+
         self._discard_body()
         if service.request_scan("manual"):
             self._send_json({"ok": True, "queued": True}, HTTPStatus.ACCEPTED)
@@ -171,7 +186,7 @@ class CfipHandler(BaseHTTPRequestHandler):
         if not path.is_file():
             self._send_json({"ok": False, "error": "file not found"}, HTTPStatus.NOT_FOUND)
             return
-        self._send_file(path, "image/png")
+        self._send_file(path, "image/png", cache_control="public, max-age=86400")
 
     def _serve_latest_file(self, name: str, query: dict[str, list[str]]) -> None:
         name = urllib.parse.unquote(name)
@@ -201,13 +216,14 @@ class CfipHandler(BaseHTTPRequestHandler):
         content_type: str,
         extra_headers: dict[str, str] | None = None,
         status: int = HTTPStatus.OK,
+        cache_control: str = "no-store",
     ) -> None:
         try:
             body = path.read_bytes()
         except FileNotFoundError:
             self._send_json({"ok": False, "error": "file not found"}, HTTPStatus.NOT_FOUND)
             return
-        self._send_bytes(body, content_type, status, extra_headers)
+        self._send_bytes(body, content_type, status, extra_headers, cache_control)
 
     def _send_bytes(
         self,
@@ -215,11 +231,12 @@ class CfipHandler(BaseHTTPRequestHandler):
         content_type: str,
         status: int = HTTPStatus.OK,
         extra_headers: dict[str, str] | None = None,
+        cache_control: str = "no-store",
     ) -> None:
         self.send_response(int(status))
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         for key, value in (extra_headers or {}).items():
             self.send_header(key, value)

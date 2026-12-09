@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import copy
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from app.config import DEFAULTS, _deep_merge, _normalize
+from app.config import DEFAULTS, _deep_merge, _normalize, load_config
 from app.dnsupdate import _build_plan, update_dns
 from app.notify import build_message
 from app.regions import resolve_scan_groups
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class ConfigTests(unittest.TestCase):
@@ -52,6 +57,17 @@ class ConfigTests(unittest.TestCase):
             )
         )
         self.assertEqual(cfg["scan"]["region_mode"], "all")
+
+    def test_v1_config_disables_run_on_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            (data_dir / "config.json").write_text(
+                json.dumps({"version": 1, "schedule": {"run_on_start": True}}),
+                encoding="utf-8",
+            )
+            cfg = load_config(data_dir, ROOT / "config.default.json")
+        self.assertEqual(cfg["version"], 2)
+        self.assertFalse(cfg["schedule"]["run_on_start"])
 
     def test_invalid_numbers_fall_back(self):
         cfg = _normalize(

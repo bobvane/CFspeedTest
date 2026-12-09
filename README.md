@@ -14,7 +14,7 @@
 CFST 本身是一次性运行的命令行工具：跑完在 `result.csv` 里给出结果，但不会定时、不会保留历史、也没有网页。NAS 用户真正需要的是：
 
 - `docker compose up -d` 后长期运行；
-- 每天固定时间（例如 04:15）自动测速；
+- 每天固定时间或固定间隔自动测速；
 - 结果持久化，随时查看/下载；
 - 可选：把最快的几个 IP 自动写进 Cloudflare DNS，或推送到 Telegram；
 - 尽量轻量，不给 NAS 增加额外依赖和负担。
@@ -51,6 +51,8 @@ GitHub 上围绕 Cloudflare 优选已经形成了一整条生态。本项目在�
 ## 3. 功能
 
 - **定时测速**：Web 上可设置每天固定时间或固定间隔，按 `Asia/Shanghai` 时区调度；
+- **启动不自动测速**：容器启动后默认空闲，用户设置好后再点「立即测速」；
+- **停止测速**：运行中可点击停止，终止 CFST 并清理本轮临时目录；
 - **立即测速**：网页按钮或 `POST /api/scan` 触发，任务串行执行；
 - **IPv4 / IPv6 / 双栈**：通过配置切换；
 - **地区选择**：Web 上可选全部地区，或按国家/地区多选；指定地区时每个地区各保留 10/20/30 个 IP；
@@ -113,7 +115,7 @@ sudo docker compose logs -f
 
 > 旧版群晖如果只提供 `docker-compose`，把命令里的 `docker compose` 换成 `docker-compose` 即可。使用 GHCR 镜像不依赖 BuildKit；只有本地构建时才需要 Docker Engine 23+ / buildx。
 
-首次启动会自动生成 `./data/config.json`，并立即执行一次测速（`run_on_start`）。浏览器打开：
+首次启动会自动生成 `./data/config.json`。默认**不会自动测速**，打开页面后先设置地区/数量/定时，再点击「立即测速」或等待定时任务。
 
 ```
 http://NAS_IP:1515
@@ -244,7 +246,7 @@ tag 推送后，`docker` 工作流会：
 - `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
-当前版本：`v0.1.4`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+当前版本：`v0.1.5`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ### 5.6 上游 CFST 版本自动检查
 
@@ -279,7 +281,7 @@ tag 推送后，`docker` 工作流会：
   "times": ["04:15"],
   "interval_hours": 6,
   "timezone": "Asia/Shanghai",
-  "run_on_start": true
+  "run_on_start": false
 }
 ```
 
@@ -290,7 +292,7 @@ tag 推送后，`docker` 工作流会：
 | `times` | `daily` 模式的触发时间，支持多个，如 `["04:15", "16:30"]` |
 | `interval_hours` | `interval` 模式的间隔小时数（1~168） |
 | `timezone` | IANA 时区名，容器已安装 `tzdata` |
-| `run_on_start` | 容器每次启动是否立即测一次；首次部署建议 `true` 用于验证 |
+| `run_on_start` | 容器启动时是否立即测一次；默认 `false`，避免打开页面就自动跑 |
 
 Web 页面可以直接修改这些定时设置，修改后不需要手动编辑配置文件。`interval` 模式的间隔从上次扫描完成/触发时间开始计算，不会因为页面刷新而重置。
 
@@ -460,12 +462,13 @@ data/
 打开 `http://NAS_IP:1515`：
 
 - 顶部显示运行状态、下次定时时间、上次结果；
-- 「立即测速」把任务加入串行队列；
-- 「运行日志」实时显示 CFST 输出；
-- 「测速地区」可以选全部地区或按国家/地区多选，并设置每个地区保留 10/20/30 个；
-- 「定时扫描」可以设置启用/关闭、每天固定时间或固定间隔；
+- 「立即测速」把任务加入串行队列；「停止测速」终止当前扫描；
+- 「设置」里可以选全部/指定地区、保留 10/20/30 个、IPv4/IPv6，以及定时扫描；
+- 页面末尾有「运行日志」面板，点击「显示日志」后展开并滚动到日志，实时显示 CFST 输出；
 - 每轮 IPv4/IPv6 分开展示，多地区时按地区分组，支持复制/下载；
 - 历史表保留最近 30 轮，每条记录可单独删除，标题右侧可全部删除。
+
+> UI 不再提供 `latest.json` 按钮；文件仍在 `data/latest/latest.json`，API 仍可通过 `/api/latest` 获取，供脚本/集成使用。
 
 > 删除历史记录会同时删除 `data/history/<run_id>/` 目录；「全部删除」会清空 `history/` 下的所有记录目录。当前 `data/latest/` 的最新结果不会自动清空，下一次测速会覆盖它。
 
@@ -479,8 +482,9 @@ API：
 | GET | `/api/history` | 最近历史 |
 | GET | `/api/log` | 当前/最近一轮日志 |
 | GET | `/api/settings` | 当前地区、数量、定时模式和时间 |
-| POST | `/api/settings` | 保存地区/定时设置；有 Token 时需鉴权 |
+| POST | `/api/settings` | 保存地区/定时/IP 协议设置；有 Token 时需鉴权 |
 | POST | `/api/scan` | 触发手动测速；有 Token 时需鉴权 |
+| POST | `/api/scan/stop` | 停止当前测速；有 Token 时需鉴权 |
 | POST | `/api/history/delete` | 删除一条历史（同时删目录）；有 Token 时需鉴权 |
 | POST | `/api/history/clear` | 清空全部历史目录；有 Token 时需鉴权 |
 | GET | `/files/<name>` | 下载 `latest/` 下的文件，加 `?download=1` 强制附件 |
@@ -529,7 +533,7 @@ CFST 默认地址是 `https://cf.xiu2.xyz/url`，作者也说明**不保证长�
 
 ### 10.1 按国家/地区筛选与每地区数量
 
-Web 页面顶部有「测速地区」设置区：
+Web 页面顶部有「设置」区域：
 
 - **全部地区**：不限制 Cloudflare 边缘地区，只保留总数 N 个 IP；
 - **指定地区**：勾选一个或多个国家/地区，每个选中的地区单独扫描一轮，各保留 N 个 IP；

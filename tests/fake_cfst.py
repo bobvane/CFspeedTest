@@ -31,6 +31,10 @@ def main() -> int:
     sys.stdout.flush()
     time.sleep(0.05)
 
+    extra_sleep = float(os.environ.get("FAKE_CFST_SLEEP", "0") or "0")
+    if extra_sleep > 0:
+        time.sleep(extra_sleep)
+
     if os.environ.get("FAKE_CFST_FAIL") == "1":
         print("模拟测速失败：网络不可达", file=sys.stderr)
         return 2

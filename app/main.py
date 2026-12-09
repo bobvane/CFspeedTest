@@ -6,6 +6,7 @@ import logging.handlers
 import os
 import queue
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -58,6 +59,7 @@ class Service:
         self.latest: dict[str, Any] | None = None
         self.history: list[dict[str, Any]] = []
         self._active = False
+        self._cancel_queued = False
         self.state: dict[str, Any] = {
             "status": "starting",
             "run_id": None,
@@ -104,7 +106,7 @@ class Service:
 
     def stop(self) -> None:
         self.stop_event.set()
-        self.scanner.terminate_current()
+        self.scanner.request_stop()
         self.queue.put(None)
 
         if self._httpd is not None:
@@ -132,6 +134,19 @@ class Service:
             self.queue.put(trigger)
         return True
 
+    def stop_scan(self) -> tuple[bool, str | None]:
+        with self.state_lock:
+            active = self._active
+            scanning = self.state.get("status") == "scanning"
+            if not active and not scanning:
+                return False, "当前没有运行中的测速任务"
+            if not scanning:
+                self._cancel_queued = True
+        if scanning:
+            self.scanner.request_stop()
+        log.info("用户请求停止测速")
+        return True, None
+
     def _runner_loop(self) -> None:
         while not self.stop_event.is_set():
             try:
@@ -139,6 +154,9 @@ class Service:
             except queue.Empty:
                 continue
             if trigger is None:
+                self.queue.task_done()
+                break
+            if self.stop_event.is_set():
                 self.queue.task_done()
                 break
             try:
@@ -156,6 +174,11 @@ class Service:
     def _execute_scan(self, trigger: str) -> None:
         started = datetime.now(self.tz)
         with self.state_lock:
+            if self._cancel_queued:
+                self._cancel_queued = False
+                self.state.update(status="idle", current_version=None, current_region=None)
+                log.info("排队中的测速任务已被用户取消")
+                return
             self.state.update(
                 status="scanning",
                 run_id=None,
@@ -183,7 +206,22 @@ class Service:
                         self.log_lines.append(line)
 
         log.info("开始执行测速任务 trigger=%s", trigger)
+        self.scanner.reset_stop()
         summary = self.scanner.run(trigger, listener)
+
+        if summary.get("cancelled"):
+            run_dir = self.data_dir / "history" / summary["run_id"]
+            shutil.rmtree(run_dir, ignore_errors=True)
+            with self.state_lock:
+                self._cancel_queued = False
+                self.state.update(
+                    status="idle",
+                    current_version=None,
+                    current_region=None,
+                    last_error=None,
+                )
+            log.info("测速已被用户停止，已清理本轮临时目录：%s", summary["run_id"])
+            return
 
         if self.cfg["dns"]["enabled"] and summary.get("ok"):
             summary["dns"] = update_dns(self.cfg, summary)
@@ -343,6 +381,7 @@ class Service:
                 "regions": list(scan.get("regions") or []),
                 "per_region_top_n": scan.get("per_region_top_n", 10),
                 "top_n": scan.get("top_n", 10),
+                "ip_version": scan.get("ip_version", "ipv4"),
                 "cfcolo": scan.get("cfcolo") or "",
                 "region_groups": public_region_groups(),
                 "schedule_enabled": bool(schedule.get("enabled", True)),
@@ -372,6 +411,10 @@ class Service:
                 regions.append(group_id)
         if mode == "selected" and not regions:
             return False, "指定地区模式至少需要选择一个地区"
+
+        ip_version = str(payload.get("ip_version", self.cfg["scan"].get("ip_version", "ipv4"))).lower()
+        if ip_version not in ("ipv4", "ipv6", "both"):
+            return False, "ip_version 只支持 ipv4 / ipv6 / both"
 
         try:
             count = int(payload.get("per_region_top_n", 10))
@@ -421,6 +464,7 @@ class Service:
         new_cfg["scan"]["region_mode"] = mode
         new_cfg["scan"]["regions"] = regions
         new_cfg["scan"]["per_region_top_n"] = count
+        new_cfg["scan"]["ip_version"] = ip_version
         # Web 设置以 region_mode/regions 为准，清掉手动 cfcolo，避免"全部地区"
         # 仍然被旧的 -cfcolo 过滤。高级用户仍可直接编辑配置文件使用 cfcolo。
         new_cfg["scan"]["cfcolo"] = ""
