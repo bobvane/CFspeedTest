@@ -15,6 +15,8 @@ from app.main import next_run_after
 from app.regions import resolve_scan_groups
 from app.scanner import Scanner
 from app.storage import (
+    clear_history,
+    delete_history_run,
     load_latest,
     parse_result_csv,
     publish_latest,
@@ -80,6 +82,21 @@ class StorageTests(unittest.TestCase):
             latest = load_latest(data_dir)
             self.assertEqual(latest["best"]["ipv4"], ["1.1.1.1"])
             self.assertEqual((data_dir / "latest" / "best.txt").read_text(encoding="utf-8"), "1.1.1.1\n")
+
+    def test_delete_and_clear_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            first = data_dir / "history" / "20260101-000000"
+            second = data_dir / "history" / "20260102-000000"
+            first.mkdir(parents=True)
+            second.mkdir(parents=True)
+            (first / "summary.json").write_text("{}", encoding="utf-8")
+            self.assertTrue(delete_history_run(data_dir, "20260101-000000"))
+            self.assertFalse(first.exists())
+            self.assertTrue(second.exists())
+            self.assertFalse(delete_history_run(data_dir, "../etc"))
+            self.assertEqual(clear_history(data_dir), 1)
+            self.assertEqual([p for p in (data_dir / "history").iterdir()], [])
 
 
 class ScannerTests(unittest.TestCase):

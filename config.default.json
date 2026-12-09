@@ -2,9 +2,11 @@
   "version": 1,
   "schedule": {
     "enabled": true,
+    "mode": "daily",
     "times": [
       "04:15"
     ],
+    "interval_hours": 6,
     "timezone": "Asia/Shanghai",
     "run_on_start": true
   },

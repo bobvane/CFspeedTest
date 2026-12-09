@@ -50,11 +50,12 @@ GitHub 上围绕 Cloudflare 优选已经形成了一整条生态。本项目在�
 
 ## 3. 功能
 
-- **定时测速**：每天一个或多个时间点（默认 `04:15`），按 `Asia/Shanghai` 时区调度；
+- **定时测速**：Web 上可设置每天固定时间或固定间隔，按 `Asia/Shanghai` 时区调度；
 - **立即测速**：网页按钮或 `POST /api/scan` 触发，任务串行执行；
 - **IPv4 / IPv6 / 双栈**：通过配置切换；
 - **地区选择**：Web 上可选全部地区，或按国家/地区多选；指定地区时每个地区各保留 10/20/30 个 IP；
 - **结果持久化**：`data/latest/` 保存最新结果，`data/history/` 保留历史轮次；
+- **历史清理**：历史记录支持单条删除和全部清空，会同步删除 `history/` 下的目录；
 - **轻量 Web 控制台**：状态、倒计时、最新 Top IP、历史记录、运行日志、下载链接；
 - **可选 DNS 自动更新**：把 Top N 写入 Cloudflare 的 A/AAAA 记录（默认关闭）；
 - **可选通知**：Telegram、通用 Webhook、PushPlus、ServerChan；
@@ -243,7 +244,7 @@ tag 推送后，`docker` 工作流会：
 - `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
-当前版本：`v0.1.3`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+当前版本：`v0.1.4`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ### 5.6 上游 CFST 版本自动检查
 
@@ -274,7 +275,9 @@ tag 推送后，`docker` 工作流会：
 ```json
 "schedule": {
   "enabled": true,
+  "mode": "daily",
   "times": ["04:15"],
+  "interval_hours": 6,
   "timezone": "Asia/Shanghai",
   "run_on_start": true
 }
@@ -283,9 +286,13 @@ tag 推送后，`docker` 工作流会：
 | 字段 | 说明 |
 | --- | --- |
 | `enabled` | 是否启用定时任务 |
-| `times` | 每天触发时间，支持多个，如 `["04:15", "16:30"]` |
+| `mode` | `daily`：每天固定时间；`interval`：按固定间隔 |
+| `times` | `daily` 模式的触发时间，支持多个，如 `["04:15", "16:30"]` |
+| `interval_hours` | `interval` 模式的间隔小时数（1~168） |
 | `timezone` | IANA 时区名，容器已安装 `tzdata` |
 | `run_on_start` | 容器每次启动是否立即测一次；首次部署建议 `true` 用于验证 |
+
+Web 页面可以直接修改这些定时设置，修改后不需要手动编辑配置文件。`interval` 模式的间隔从上次扫描完成/触发时间开始计算，不会因为页面刷新而重置。
 
 ### 6.2 测速
 
@@ -455,8 +462,12 @@ data/
 - 顶部显示运行状态、下次定时时间、上次结果；
 - 「立即测速」把任务加入串行队列；
 - 「运行日志」实时显示 CFST 输出；
-- 每轮 IPv4/IPv6 分开展示，支持复制单个 IP 或复制全部；
-- 历史表保留最近 30 轮。
+- 「测速地区」可以选全部地区或按国家/地区多选，并设置每个地区保留 10/20/30 个；
+- 「定时扫描」可以设置启用/关闭、每天固定时间或固定间隔；
+- 每轮 IPv4/IPv6 分开展示，多地区时按地区分组，支持复制/下载；
+- 历史表保留最近 30 轮，每条记录可单独删除，标题右侧可全部删除。
+
+> 删除历史记录会同时删除 `data/history/<run_id>/` 目录；「全部删除」会清空 `history/` 下的所有记录目录。当前 `data/latest/` 的最新结果不会自动清空，下一次测速会覆盖它。
 
 API：
 
@@ -467,9 +478,11 @@ API：
 | GET | `/api/latest` | 最新一轮结构化结果 |
 | GET | `/api/history` | 最近历史 |
 | GET | `/api/log` | 当前/最近一轮日志 |
-| GET | `/api/settings` | 当前地区模式、已选地区、每地区数量、可选地区组 |
-| POST | `/api/settings` | 保存地区设置；有 Token 时需鉴权 |
+| GET | `/api/settings` | 当前地区、数量、定时模式和时间 |
+| POST | `/api/settings` | 保存地区/定时设置；有 Token 时需鉴权 |
 | POST | `/api/scan` | 触发手动测速；有 Token 时需鉴权 |
+| POST | `/api/history/delete` | 删除一条历史（同时删目录）；有 Token 时需鉴权 |
+| POST | `/api/history/clear` | 清空全部历史目录；有 Token 时需鉴权 |
 | GET | `/files/<name>` | 下载 `latest/` 下的文件，加 `?download=1` 强制附件 |
 
 示例：

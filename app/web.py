@@ -55,6 +55,8 @@ class CfipHandler(BaseHTTPRequestHandler):
             self._send_json({"lines": service.get_log_lines()})
         elif path == "/api/settings":
             self._send_json(service.get_settings())
+        elif path.startswith("/flags/"):
+            self._serve_static(path[len("/flags/") :])
         elif path.startswith("/files/"):
             self._serve_latest_file(path[len("/files/") :], query)
         else:
@@ -63,7 +65,8 @@ class CfipHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
         service = self.server.service
-        if parsed.path not in ("/api/scan", "/api/settings"):
+        allowed = ("/api/scan", "/api/settings", "/api/history/delete", "/api/history/clear")
+        if parsed.path not in allowed:
             self._discard_body()
             self._send_json({"ok": False, "error": "not found"}, HTTPStatus.NOT_FOUND)
             return
@@ -86,6 +89,39 @@ class CfipHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": error}, status)
                 return
             self._send_json(service.get_settings())
+            return
+
+        if parsed.path == "/api/history/delete":
+            try:
+                payload = self._read_json_body()
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            run_id = str(payload.get("run_id") or "")
+            ok, error = service.delete_history(run_id)
+            if not ok:
+                status = (
+                    HTTPStatus.CONFLICT
+                    if error and "运行中" in error
+                    else HTTPStatus.NOT_FOUND
+                )
+                self._send_json({"ok": False, "error": error}, status)
+                return
+            self._send_json({"ok": True})
+            return
+
+        if parsed.path == "/api/history/clear":
+            self._discard_body()
+            ok, result = service.clear_history()
+            if not ok:
+                status = (
+                    HTTPStatus.CONFLICT
+                    if isinstance(result, str) and "运行中" in result
+                    else HTTPStatus.BAD_REQUEST
+                )
+                self._send_json({"ok": False, "error": result}, status)
+                return
+            self._send_json({"ok": True, "removed": result})
             return
 
         self._discard_body()
@@ -125,6 +161,17 @@ class CfipHandler(BaseHTTPRequestHandler):
         return data
 
     # ------------------------------------------------------------- 响应工具
+
+    def _serve_static(self, name: str) -> None:
+        name = urllib.parse.unquote(name)
+        if not name or Path(name).name != name or not name.endswith(".png"):
+            self._send_json({"ok": False, "error": "invalid file name"}, HTTPStatus.BAD_REQUEST)
+            return
+        path = INDEX_HTML.parent / "flags" / name
+        if not path.is_file():
+            self._send_json({"ok": False, "error": "file not found"}, HTTPStatus.NOT_FOUND)
+            return
+        self._send_file(path, "image/png")
 
     def _serve_latest_file(self, name: str, query: dict[str, list[str]]) -> None:
         name = urllib.parse.unquote(name)

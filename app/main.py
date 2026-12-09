@@ -5,6 +5,7 @@ import logging
 import logging.handlers
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -15,12 +16,14 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import __version__
-from .config import load_config
+from .config import TIME_RE, load_config
 from .dnsupdate import update_dns
 from .notify import send as send_notify
 from .regions import GROUP_BY_ID, public_region_groups
 from .scanner import Scanner
 from .storage import (
+    clear_history as clear_history_files,
+    delete_history_run,
     list_history,
     load_latest,
     prune_history,
@@ -48,6 +51,8 @@ class Service:
 
         self.queue: queue.Queue[str | None] = queue.Queue()
         self.stop_event = threading.Event()
+        self._schedule_wakeup = threading.Event()
+        self._interval_anchor: datetime | None = None
         self.state_lock = threading.Lock()
         self.log_lines: deque[str] = deque(maxlen=120)
         self.latest: dict[str, Any] | None = None
@@ -215,31 +220,73 @@ class Service:
             schedule = self.cfg["schedule"]
             if not schedule["enabled"]:
                 self._set_next_run(None)
-                self.stop_event.wait(60)
+                if self._schedule_wakeup.wait(60):
+                    self._schedule_wakeup.clear()
                 continue
 
             now = datetime.now(self.tz)
-            next_run = next_run_after(now, schedule["times"], self.tz)
+            next_run = self._compute_next_run(schedule, now)
             if next_run is None:
                 self._set_next_run(None)
-                self.stop_event.wait(60)
+                if self._schedule_wakeup.wait(60):
+                    self._schedule_wakeup.clear()
                 continue
             self._set_next_run(next_run.isoformat(timespec="seconds"))
-            log.info("下次定时测速：%s", next_run.strftime("%Y-%m-%d %H:%M:%S %Z"))
+            log.info(
+                "下次定时测速：%s（%s）",
+                next_run.strftime("%Y-%m-%d %H:%M:%S %Z"),
+                schedule.get("mode", "daily"),
+            )
 
+            woken = False
             while not self.stop_event.is_set():
                 remaining = (next_run - datetime.now(self.tz)).total_seconds()
                 if remaining <= 0:
                     break
-                self.stop_event.wait(min(remaining, 30))
+                if self._schedule_wakeup.wait(min(remaining, 30)):
+                    self._schedule_wakeup.clear()
+                    woken = True
+                    break
 
             if self.stop_event.is_set():
                 break
+            if woken:
+                # 设置变更，重新计算下一次时间，不触发扫描。
+                continue
+            if schedule.get("mode") == "interval":
+                self._interval_anchor = datetime.now(self.tz)
             if self.request_scan("schedule"):
                 log.info("定时任务已入队")
             else:
                 log.warning("定时任务触发时已有测速在运行或排队，已跳过本轮")
             self.stop_event.wait(2)
+
+    def _compute_next_run(
+        self, schedule: dict[str, Any], now: datetime
+    ) -> datetime | None:
+        if schedule.get("mode") == "interval":
+            if self._interval_anchor is None:
+                self._interval_anchor = self._latest_finished_at() or now
+            interval = int(schedule.get("interval_hours") or 6)
+            candidate = self._interval_anchor + timedelta(hours=interval)
+            if candidate <= now:
+                candidate = now + timedelta(seconds=5)
+            return candidate
+        return next_run_after(now, schedule["times"], self.tz)
+
+    def _latest_finished_at(self) -> datetime | None:
+        if not self.latest:
+            return None
+        value = self.latest.get("finished_at")
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=self.tz)
+        return parsed.astimezone(self.tz)
 
     def _set_next_run(self, value: str | None) -> None:
         with self.state_lock:
@@ -276,7 +323,9 @@ class Service:
             status["config_path"] = self.cfg.get("_config_path")
             status["timezone"] = str(self.tz)
             status["schedule_enabled"] = self.cfg["schedule"]["enabled"]
+            status["schedule_mode"] = self.cfg["schedule"].get("mode", "daily")
             status["schedule_times"] = list(self.cfg["schedule"]["times"])
+            status["interval_hours"] = self.cfg["schedule"].get("interval_hours", 6)
             status["ip_version"] = self.cfg["scan"]["ip_version"]
             status["cfcolo"] = self.cfg["scan"].get("cfcolo") or ""
             status["region_mode"] = self.cfg["scan"].get("region_mode", "all")
@@ -288,6 +337,7 @@ class Service:
     def get_settings(self) -> dict[str, Any]:
         with self.state_lock:
             scan = self.cfg["scan"]
+            schedule = self.cfg["schedule"]
             return {
                 "region_mode": scan.get("region_mode", "all"),
                 "regions": list(scan.get("regions") or []),
@@ -295,6 +345,10 @@ class Service:
                 "top_n": scan.get("top_n", 10),
                 "cfcolo": scan.get("cfcolo") or "",
                 "region_groups": public_region_groups(),
+                "schedule_enabled": bool(schedule.get("enabled", True)),
+                "schedule_mode": schedule.get("mode", "daily"),
+                "schedule_times": list(schedule.get("times") or []),
+                "interval_hours": schedule.get("interval_hours", 6),
             }
 
     def update_settings(self, payload: dict[str, Any]) -> tuple[bool, str | None]:
@@ -326,6 +380,43 @@ class Service:
         if not 1 <= count <= 50:
             return False, "每个地区保留数量必须在 1~50 之间"
 
+        schedule = self.cfg["schedule"]
+        raw_enabled = payload.get("schedule_enabled", schedule.get("enabled", True))
+        if isinstance(raw_enabled, str):
+            schedule_enabled = raw_enabled.lower() in ("1", "true", "yes", "on")
+        else:
+            schedule_enabled = bool(raw_enabled)
+        schedule_mode = str(payload.get("schedule_mode", schedule.get("mode", "daily"))).lower()
+        if schedule_mode not in ("daily", "interval"):
+            return False, "schedule_mode 只支持 daily / interval"
+        raw_times = payload.get("schedule_times", schedule.get("times") or [])
+        if isinstance(raw_times, str):
+            raw_times = [item for item in re.split(r"[,\s]+", raw_times) if item]
+        if not isinstance(raw_times, list):
+            return False, "schedule_times 必须是数组"
+        times: list[str] = []
+        for item in raw_times:
+            text = str(item).strip()
+            match = TIME_RE.fullmatch(text)
+            if not match:
+                return False, f"时间格式错误：{text}，应为 HH:MM"
+            times.append(f"{int(match.group(1)):02d}:{int(match.group(2)):02d}")
+        times = sorted(set(times))
+        if schedule_mode == "daily" and not times:
+            return False, "每天固定时间模式至少需要一个扫描时间"
+        try:
+            interval_hours = int(payload.get("interval_hours", schedule.get("interval_hours", 6)))
+        except (TypeError, ValueError):
+            return False, "间隔小时数必须是整数"
+        if not 1 <= interval_hours <= 168:
+            return False, "间隔小时数必须在 1~168 之间"
+        schedule_changed = (
+            bool(schedule.get("enabled", True)) != schedule_enabled
+            or str(schedule.get("mode", "daily")) != schedule_mode
+            or list(schedule.get("times") or []) != times
+            or int(schedule.get("interval_hours") or 6) != interval_hours
+        )
+
         new_cfg = copy.deepcopy(self.cfg)
         new_cfg["scan"]["region_mode"] = mode
         new_cfg["scan"]["regions"] = regions
@@ -336,6 +427,10 @@ class Service:
         # 全部地区模式使用 top_n；指定地区模式每个地区使用 per_region_top_n。
         # 这里同步成同一个数字，Web 上只有一个“保留数量”选择。
         new_cfg["scan"]["top_n"] = count
+        new_cfg["schedule"]["enabled"] = schedule_enabled
+        new_cfg["schedule"]["mode"] = schedule_mode
+        new_cfg["schedule"]["times"] = times
+        new_cfg["schedule"]["interval_hours"] = interval_hours
 
         config_path = Path(new_cfg.get("_config_path") or (self.data_dir / "config.json"))
         serializable = {key: value for key, value in new_cfg.items() if not key.startswith("_")}
@@ -347,11 +442,17 @@ class Service:
         with self.state_lock:
             self.cfg = new_cfg
             self.scanner.cfg = new_cfg
+        if schedule_changed:
+            if schedule_mode == "interval":
+                self._interval_anchor = datetime.now(self.tz)
+            self._schedule_wakeup.set()
         log.info(
-            "测速设置已更新：mode=%s regions=%s per_region_top_n=%d",
+            "测速设置已更新：mode=%s regions=%s per_region_top_n=%d schedule=%s/%s",
             mode,
             ",".join(regions) or "-",
             count,
+            "enabled" if schedule_enabled else "disabled",
+            schedule_mode,
         )
         return True, None
 
@@ -362,6 +463,34 @@ class Service:
     def get_history(self) -> list[dict[str, Any]]:
         with self.state_lock:
             return list(self.history)
+
+    def delete_history(self, run_id: str) -> tuple[bool, str | None]:
+        with self.state_lock:
+            if self._active or self.state.get("status") == "scanning":
+                return False, "测速任务运行中，请等待完成后再删除历史"
+        try:
+            removed = delete_history_run(self.data_dir, run_id)
+        except OSError as exc:
+            return False, f"删除历史目录失败：{exc}"
+        if not removed:
+            return False, "历史记录不存在或已被删除"
+        with self.state_lock:
+            self.history = list_history(self.data_dir)
+        log.info("已删除历史记录：%s", run_id)
+        return True, None
+
+    def clear_history(self) -> tuple[bool, int | str]:
+        with self.state_lock:
+            if self._active or self.state.get("status") == "scanning":
+                return False, "测速任务运行中，请等待完成后再清空历史"
+        try:
+            removed = clear_history_files(self.data_dir)
+        except OSError as exc:
+            return False, f"清空历史目录失败：{exc}"
+        with self.state_lock:
+            self.history = []
+        log.info("已清空历史记录：%s 个目录/文件", removed)
+        return True, removed
 
     def get_log_lines(self) -> list[str]:
         with self.state_lock:

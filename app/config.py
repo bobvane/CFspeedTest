@@ -19,7 +19,9 @@ DEFAULTS: dict[str, Any] = {
     "version": 1,
     "schedule": {
         "enabled": True,
+        "mode": "daily",
         "times": ["04:15"],
+        "interval_hours": 6,
         "timezone": "Asia/Shanghai",
         "run_on_start": True,
     },
@@ -110,6 +112,12 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     schedule["timezone"] = str(schedule.get("timezone") or "Asia/Shanghai")
     schedule["enabled"] = bool(schedule.get("enabled", True))
     schedule["run_on_start"] = bool(schedule.get("run_on_start", True))
+    mode = str(schedule.get("mode") or "daily").lower()
+    if mode not in ("daily", "interval"):
+        log.warning("schedule.mode 只支持 daily / interval，已回退为 daily")
+        mode = "daily"
+    schedule["mode"] = mode
+    schedule["interval_hours"] = _as_int(schedule.get("interval_hours"), 6, 1, 168)
 
     scan = cfg["scan"]
     version = str(scan.get("ip_version", "ipv4")).lower()

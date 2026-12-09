@@ -84,11 +84,11 @@
     background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
     border-radius: 8px; padding: 7px 10px; font-size: 13.5px;
   }
-  .region-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px; }
+  .region-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 14px; }
   .chip {
     cursor: pointer; border: 1px solid var(--line); background: #0b1526;
-    color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: 12.5px;
-    transition: .15s ease; user-select: none;
+    color: var(--muted); border-radius: 999px; padding: 5px 10px; font-size: 12px;
+    transition: .15s ease; user-select: none; line-height: 1.4;
   }
   .chip:hover { border-color: #35507a; color: var(--text); }
   .chip.active {
@@ -96,6 +96,14 @@
     color: var(--accent);
   }
   .chip.disabled { opacity: .35; cursor: not-allowed; }
+  .chip .flag { width: 16px; height: 12px; object-fit: cover; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .settings-row input[type="text"], .settings-row input[type="number"] {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 10px; font-size: 13.5px;
+  }
+  #schedule-times { width: 170px; }
+  #interval-hours { width: 78px; }
+  .hidden { display: none !important; }
   .hint { color: var(--muted); font-size: 12px; }
   .group-head {
     display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
@@ -165,6 +173,10 @@
     padding: 3px 8px; font-size: 11.5px; border-radius: 7px;
   }
   .copy:hover { color: var(--text); }
+  .copy.danger { color: var(--red); border-color: rgba(248, 113, 113, .35); }
+  .copy.danger:hover { color: #fecaca; background: rgba(248, 113, 113, .08); }
+  button.danger { color: var(--red); border-color: rgba(248, 113, 113, .35); }
+  button.danger:hover { color: #fecaca; background: rgba(248, 113, 113, .08); border-color: rgba(248, 113, 113, .55); }
   .history td { font-size: 13px; }
   .history .top-ip { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 
@@ -253,7 +265,8 @@
       <h2>测速地区</h2>
       <span class="tag" id="settings-summary">加载中…</span>
       <div class="links">
-        <button class="primary" id="settings-save" onclick="saveSettings()">保存并测速</button>
+        <button class="ghost" id="settings-save-only" onclick="saveSettings(false)">保存设置</button>
+        <button class="primary" id="settings-save" onclick="saveSettings(true)">保存并测速</button>
       </div>
     </div>
     <div class="panel-body">
@@ -272,6 +285,22 @@
           </select>
         </label>
         <span class="hint">指定地区模式：每个地区各保留 N 个；全部地区模式：总共保留 N 个</span>
+      </div>
+      <div class="settings-row">
+        <label><input type="checkbox" id="schedule-enabled" onchange="onScheduleChange()"> 启用定时扫描</label>
+        <label>模式
+          <select id="schedule-mode" onchange="onScheduleModeChange()">
+            <option value="daily">每天固定时间</option>
+            <option value="interval">固定间隔</option>
+          </select>
+        </label>
+        <span id="daily-schedule-fields">
+          <label>时间 <input type="text" id="schedule-times" placeholder="04:15, 16:30" oninput="onScheduleChange()"></label>
+        </span>
+        <span id="interval-schedule-fields">
+          <label>每隔 <input type="number" id="interval-hours" min="1" max="168" step="1" oninput="onScheduleChange()"> 小时</label>
+        </span>
+        <span class="hint" id="schedule-hint"></span>
       </div>
     </div>
   </section>
@@ -297,15 +326,18 @@
     <div class="panel-head">
       <h2>历史记录</h2>
       <span class="tag">最近 30 次</span>
+      <div class="links">
+        <button class="ghost danger" id="history-clear" onclick="clearHistory()">全部删除</button>
+      </div>
     </div>
     <div class="panel-body">
       <div class="table-wrap">
         <table class="history">
           <thead>
-            <tr><th>开始时间</th><th>触发</th><th>IPv4 首选</th><th>IPv6 首选</th><th>用时</th><th>状态</th></tr>
+            <tr><th>开始时间</th><th>触发</th><th>IPv4 首选</th><th>IPv6 首选</th><th>用时</th><th>状态</th><th>操作</th></tr>
           </thead>
           <tbody id="history-body">
-            <tr><td colspan="6" class="empty">暂无历史</td></tr>
+            <tr><td colspan="7" class="empty">暂无历史</td></tr>
           </tbody>
         </table>
       </div>
@@ -429,6 +461,10 @@ function applySettingsData(data, force = false) {
       region_mode: data.region_mode || 'all',
       regions: [...(data.regions || [])],
       per_region_top_n: Number(data.per_region_top_n || 10),
+      schedule_enabled: Boolean(data.schedule_enabled),
+      schedule_mode: data.schedule_mode || 'daily',
+      schedule_times: [...(data.schedule_times || [])],
+      interval_hours: Number(data.interval_hours || 6),
     };
     state.selectedRegions = new Set(state.draft.regions);
     state.settingsDirty = false;
@@ -454,7 +490,8 @@ function renderSettings() {
   chips.innerHTML = (settings.region_groups || []).map(group => {
     const active = state.selectedRegions.has(group.id);
     const classes = ['chip', active ? 'active' : '', (selectedMode && !scanning) ? '' : 'disabled'].join(' ');
-    return `<button type="button" class="${classes}" onclick="toggleRegion('${esc(group.id)}')" ${(selectedMode && !scanning) ? '' : 'disabled'}>${esc(group.name)} <span style="opacity:.55">${esc((group.colos || []).join('/'))}</span></button>`;
+    const title = `${group.name} · ${(group.colos || []).join('/')}`;
+    return `<button type="button" class="${classes}" title="${esc(title)}" onclick="toggleRegion('${esc(group.id)}')" ${(selectedMode && !scanning) ? '' : 'disabled'}><img class="flag" src="/flags/${esc(group.flag_code || '')}.png" alt="">${esc(group.short || group.name)}</button>`;
   }).join('');
 
   const count = Number(draft.per_region_top_n || 10);
@@ -481,7 +518,55 @@ function renderSettings() {
         ? `已选择 ${selectedNames.length} 个地区，预计耗时较长；建议先选 2~3 个对比`
         : '每个选中的地区各扫描一轮，各保留 N 个 IP')
     : '不限制地区，只保留总数 N 个 IP';
+
+  const scheduleEnabled = !!draft.schedule_enabled;
+  const scheduleMode = draft.schedule_mode || 'daily';
+  document.getElementById('schedule-enabled').checked = scheduleEnabled;
+  document.getElementById('schedule-enabled').disabled = scanning;
+  const scheduleModeSelect = document.getElementById('schedule-mode');
+  scheduleModeSelect.value = scheduleMode;
+  scheduleModeSelect.disabled = scanning || !scheduleEnabled;
+  const timesInput = document.getElementById('schedule-times');
+  timesInput.value = (draft.schedule_times || []).join(', ');
+  timesInput.disabled = scanning || !scheduleEnabled || scheduleMode !== 'daily';
+  const intervalInput = document.getElementById('interval-hours');
+  intervalInput.value = String(draft.interval_hours || 6);
+  intervalInput.disabled = scanning || !scheduleEnabled || scheduleMode !== 'interval';
+  document.getElementById('daily-schedule-fields').classList.toggle('hidden', scheduleMode !== 'daily');
+  document.getElementById('interval-schedule-fields').classList.toggle('hidden', scheduleMode !== 'interval');
+  document.getElementById('schedule-hint').textContent = scheduleEnabled
+    ? (scheduleMode === 'daily'
+        ? '多个时间用逗号分隔，例如 04:15, 16:30'
+        : `每 ${draft.interval_hours || 6} 小时扫描一次`)
+    : '定时扫描已关闭，仍可手动测速';
+
   document.getElementById('settings-save').disabled = scanning;
+  document.getElementById('settings-save-only').disabled = scanning;
+}
+
+function syncScheduleDraft() {
+  if (!state.draft) return;
+  state.draft.schedule_enabled = document.getElementById('schedule-enabled').checked;
+  state.draft.schedule_mode = document.getElementById('schedule-mode').value;
+  const timesText = document.getElementById('schedule-times').value;
+  state.draft.schedule_times = timesText
+    .split(/[,\s]+/)
+    .map(item => item.trim())
+    .filter(Boolean);
+  state.draft.interval_hours = Number(document.getElementById('interval-hours').value || 6);
+  state.settingsDirty = true;
+}
+
+function onScheduleChange() {
+  if (state.status && state.status.status === 'scanning') return;
+  syncScheduleDraft();
+  renderSettings();
+}
+
+function onScheduleModeChange() {
+  if (state.status && state.status.status === 'scanning') return;
+  syncScheduleDraft();
+  renderSettings();
 }
 
 function onRegionModeChange() {
@@ -512,7 +597,7 @@ function toggleRegion(id) {
   renderSettings();
 }
 
-async function saveSettings() {
+async function saveSettings(startScan = true) {
   if (!state.draft) return;
   if (state.status && state.status.status === 'scanning') {
     toast('测速中，请结束或等待完成后再保存');
@@ -522,25 +607,60 @@ async function saveSettings() {
     toast('指定地区模式至少选择一个地区');
     return;
   }
-  const button = document.getElementById('settings-save');
-  button.disabled = true;
+
+  syncScheduleDraft();
+  const scheduleEnabled = document.getElementById('schedule-enabled').checked;
+  const scheduleMode = document.getElementById('schedule-mode').value;
+  const times = state.draft.schedule_times || [];
+  if (scheduleEnabled && scheduleMode === 'daily') {
+    const bad = times.find(item => !/^([01]?\d|2[0-3]):[0-5]\d$/.test(item));
+    if (bad) {
+      toast(`时间格式错误：${bad}，应为 HH:MM`);
+      return;
+    }
+    if (!times.length) {
+      toast('每天定时模式至少填写一个时间');
+      return;
+    }
+  }
+  const interval = Number(document.getElementById('interval-hours').value || 6);
+  if (!Number.isFinite(interval) || interval < 1 || interval > 168) {
+    toast('间隔小时数必须在 1~168 之间');
+    return;
+  }
+
+  const saveButton = document.getElementById('settings-save');
+  const saveOnlyButton = document.getElementById('settings-save-only');
+  saveButton.disabled = true;
+  saveOnlyButton.disabled = true;
   try {
     const result = await postWithToken('/api/settings', {
       region_mode: state.draft.region_mode,
       regions: [...state.selectedRegions],
       per_region_top_n: state.draft.per_region_top_n,
+      schedule_enabled: scheduleEnabled,
+      schedule_mode: scheduleMode,
+      schedule_times: times,
+      interval_hours: interval,
     });
     if (!result.response.ok) {
       toast((result.data && result.data.error) || `保存失败（${result.response.status}）`);
-      button.disabled = false;
+      saveButton.disabled = false;
+      saveOnlyButton.disabled = false;
       return;
     }
     applySettingsData(result.data, true);
-    toast('设置已保存，开始测速');
-    await triggerScan();
+    if (startScan) {
+      toast('设置已保存，开始测速');
+      await triggerScan();
+    } else {
+      toast('设置已保存');
+      await refresh(false);
+    }
   } catch (error) {
     toast('保存失败：' + error.message);
-    button.disabled = false;
+    saveButton.disabled = false;
+    saveOnlyButton.disabled = false;
   }
 }
 
@@ -633,9 +753,14 @@ function renderStatus() {
   }
 
   const next = s.next_run;
-  document.getElementById('stat-next').textContent = next ? fmtDate(next) : '未启用';
+  const scheduleLabel = s.schedule_enabled
+    ? (s.schedule_mode === 'interval'
+        ? `每 ${s.interval_hours || 6} 小时`
+        : (s.schedule_times || []).join(' / '))
+    : '定时已关闭';
+  document.getElementById('stat-next').textContent = next ? fmtDate(next) : (s.schedule_enabled ? '未启用' : '已关闭');
   document.getElementById('stat-next-rel').textContent = next
-    ? (fmtRelative(next) + ' · ' + (s.schedule_times || []).join(' / '))
+    ? (fmtRelative(next) + ' · ' + scheduleLabel)
     : (s.schedule_enabled ? '等待调度' : '定时任务已关闭');
 
   const latest = state.latest;
@@ -771,8 +896,12 @@ function renderLatest() {
 function renderHistory() {
   const tbody = document.getElementById('history-body');
   const items = state.history || [];
+  const clearButton = document.getElementById('history-clear');
+  if (clearButton) {
+    clearButton.disabled = !items.length || (state.status && state.status.status === 'scanning');
+  }
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无历史</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">暂无历史</td></tr>';
     return;
   }
   tbody.innerHTML = items.map(item => {
@@ -785,8 +914,40 @@ function renderHistory() {
       <td class="top-ip">${esc(v6)}</td>
       <td>${esc(fmtDuration(item.duration_seconds))}</td>
       <td><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.ok ? '成功' : '失败'}</span></td>
+      <td><button class="copy danger" onclick="deleteHistory('${esc(item.run_id)}')">删除</button></td>
     </tr>`;
   }).join('');
+}
+
+async function deleteHistory(runId) {
+  if (state.status && state.status.status === 'scanning') {
+    toast('测速中，请等待完成后再删除历史');
+    return;
+  }
+  if (!confirm(`删除历史记录 ${runId}？\n对应的 history 目录也会被删除。`)) return;
+  const result = await postWithToken('/api/history/delete', { run_id: runId });
+  if (!result.response.ok) {
+    toast((result.data && result.data.error) || `删除失败（${result.response.status}）`);
+    return;
+  }
+  toast('历史记录已删除');
+  await refresh(false);
+}
+
+async function clearHistory() {
+  if (state.status && state.status.status === 'scanning') {
+    toast('测速中，请等待完成后再清空历史');
+    return;
+  }
+  if (!(state.history || []).length) return;
+  if (!confirm('确定清空全部历史记录？\nhistory 目录下的所有记录目录都会被删除。')) return;
+  const result = await postWithToken('/api/history/clear', {});
+  if (!result.response.ok) {
+    toast((result.data && result.data.error) || `清空失败（${result.response.status}）`);
+    return;
+  }
+  toast(`已清空历史记录${result.data && result.data.removed ? '（' + result.data.removed + ' 项）' : ''}`);
+  await refresh(false);
 }
 
 async function triggerScan() {

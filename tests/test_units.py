@@ -16,7 +16,11 @@ class ConfigTests(unittest.TestCase):
             _deep_merge(
                 DEFAULTS,
                 {
-                    "schedule": {"times": ["4:15", "25:00", "bad"]},
+                    "schedule": {
+                        "times": ["4:15", "25:00", "bad"],
+                        "mode": "interval",
+                        "interval_hours": 12,
+                    },
                     "scan": {
                         "ip_version": "v6",
                         "cfst_args": "-n 10 -t 2",
@@ -30,6 +34,8 @@ class ConfigTests(unittest.TestCase):
             )
         )
         self.assertEqual(cfg["schedule"]["times"], ["04:15"])
+        self.assertEqual(cfg["schedule"]["mode"], "interval")
+        self.assertEqual(cfg["schedule"]["interval_hours"], 12)
         self.assertEqual(cfg["scan"]["ip_version"], "ipv4")
         self.assertEqual(cfg["scan"]["cfst_args"], ["-n", "10", "-t", "2"])
         self.assertEqual(cfg["scan"]["cfcolo"], "HKG,NRT")

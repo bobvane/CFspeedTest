@@ -246,6 +246,31 @@ def list_history(data_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
     return items
 
 
+def delete_history_run(data_dir: Path, run_id: str) -> bool:
+    if not run_id or run_id in (".", "..") or Path(run_id).name != run_id:
+        return False
+    path = data_dir / "history" / run_id
+    if not path.is_dir():
+        return False
+    shutil.rmtree(path)
+    return True
+
+
+def clear_history(data_dir: Path) -> int:
+    history = data_dir / "history"
+    if not history.is_dir():
+        return 0
+    removed = 0
+    for path in history.iterdir():
+        if path.is_dir():
+            shutil.rmtree(path)
+            removed += 1
+        elif path.is_file():
+            path.unlink()
+            removed += 1
+    return removed
+
+
 def prune_history(data_dir: Path, retain_days: int, keep_runs: int) -> None:
     history = data_dir / "history"
     if not history.is_dir():
