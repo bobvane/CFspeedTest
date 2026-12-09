@@ -10,6 +10,9 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+_REGIONS_FILE = Path(__file__).with_name("regions_data.json")
+REGIONS: list[dict] = json.loads(_REGIONS_FILE.read_text(encoding="utf-8"))
+
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 # 固定测速地址：延迟用 204 探测，下载用 Cloudflare 测速接口。
@@ -19,7 +22,7 @@ DOWNLOAD_URL = "https://cf.xiu2.xyz/url"
 PORT_OPTIONS = [443, 2053, 2083, 2087, 2096, 8443]
 
 DEFAULTS: dict[str, Any] = {
-    "version": 5,
+    "version": 6,
     "schedule": {
         "enabled": True,
         "mode": "daily",
@@ -30,6 +33,11 @@ DEFAULTS: dict[str, Any] = {
     },
     "scan": {
         "ip_version": "ipv4",
+        # region_mode=all：不限制地区，按 total_top_n 保留；
+        # region_mode=selected：每个地区各保留 per_region_top_n 个。
+        "region_mode": "all",
+        "regions": [],
+        "per_region_top_n": 10,
         "mode": "httping",
         "port": 443,
         "top_n": 10,
@@ -122,10 +130,25 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
         log.warning("ip_version 只支持 ipv4 / ipv6 / both，已回退为 ipv4")
         version = "ipv4"
     scan["ip_version"] = version
-    # v0.1.6 起只做入口 IP 扫描，不再做地区多选/每地区 TopN。
-    # 清掉旧配置中的相关字段，避免隐藏的地区过滤继续生效。
-    for legacy_key in ("region_mode", "regions", "per_region_top_n", "cfcolo"):
-        scan.pop(legacy_key, None)
+    # 地区配置：region_mode=all 或 selected，regions 为地区 id 列表。
+    scan.pop("cfcolo", None)
+    scan["region_mode"] = "selected" if str(scan.get("region_mode") or "all") == "selected" else "all"
+    raw_regions = scan.get("regions", [])
+    if isinstance(raw_regions, str):
+        raw_regions = [item.strip() for item in raw_regions.split(",") if item.strip()]
+    if not isinstance(raw_regions, list):
+        raw_regions = []
+    valid_ids = {region["id"] for region in REGIONS}
+    valid: list[str] = []
+    for item in raw_regions:
+        rid = str(item).strip()
+        if rid in valid_ids and rid not in valid:
+            valid.append(rid)
+    scan["regions"] = valid
+    if scan["region_mode"] == "selected" and not valid:
+        log.warning("region_mode=selected 但没有有效地区，已回退为 all")
+        scan["region_mode"] = "all"
+    scan["per_region_top_n"] = _as_int(scan.get("per_region_top_n"), 10, 1, 50)
     # v0.1.7 起延迟/下载参数直接在 Web 设置里维护，不再使用 cfst_args。
     scan.pop("cfst_args", None)
     scan["mode"] = "httping" if str(scan.get("mode") or "").lower() == "httping" else "tcping"

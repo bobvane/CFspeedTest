@@ -55,11 +55,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg["scan"]["download_seconds"], 5)
         self.assertEqual(cfg["scan"]["min_speed_mbs"], 1.5)
         self.assertNotIn("cfst_args", cfg["scan"])
-        # v0.1.6 起移除地区相关字段，避免隐藏过滤继续生效。
+        # v0.2.0 起恢复地区多选
         self.assertNotIn("cfcolo", cfg["scan"])
-        self.assertNotIn("region_mode", cfg["scan"])
-        self.assertNotIn("regions", cfg["scan"])
-        self.assertNotIn("per_region_top_n", cfg["scan"])
+        self.assertEqual(cfg["scan"]["region_mode"], "all")
+        self.assertEqual(cfg["scan"]["per_region_top_n"], 20)
         self.assertEqual(cfg["web"]["port"], 65535)
 
     def test_v1_config_disables_run_on_start(self):

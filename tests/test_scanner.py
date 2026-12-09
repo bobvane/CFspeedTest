@@ -127,8 +127,8 @@ class ScannerTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"FAKE_CFST_PRESERVE_IP": "1"}):
             summary = self.scanner(cfg).run("manual")
         self.assertTrue(summary["ok"])
-        best = summary["versions"]["ipv4"]["best"]
-        self.assertEqual([row["ip"] for row in best], ["104.16.0.0/12"])
+        group = summary["versions"]["ipv4"]["groups"][0]
+        self.assertEqual([row["ip"] for row in group["best"]], ["104.16.0.0/12"])
 
         run_dir = self.data_dir / "history" / summary["run_id"]
         publish_run_summary(run_dir, summary)
@@ -136,10 +136,10 @@ class ScannerTests(unittest.TestCase):
         latest = load_latest(self.data_dir)
         self.assertTrue(latest["ok"])
         self.assertEqual(
-            (self.data_dir / "latest" / "best-ipv4.txt").read_text(encoding="utf-8"),
+            (self.data_dir / "latest" / "best-ipv4-all.txt").read_text(encoding="utf-8"),
             "104.16.0.0/12\n",
         )
-        self.assertTrue((run_dir / "ipv4" / "cfst.log").exists())
+        self.assertTrue((run_dir / "ipv4" / "all" / "cfst.log").exists())
 
     def test_both_versions(self):
         cfg = make_config(ip_version="both", top_n=3)
@@ -149,7 +149,7 @@ class ScannerTests(unittest.TestCase):
         self.assertIn("ipv4", summary["versions"])
         self.assertIn("ipv6", summary["versions"])
         self.assertEqual(
-            summary["versions"]["ipv6"]["best"][0]["ip"], "2606:4700::/32"
+            summary["versions"]["ipv6"]["groups"][0]["best"][0]["ip"], "2606:4700::/32"
         )
 
     def test_custom_candidate_filters_family(self):
@@ -169,7 +169,7 @@ class ScannerTests(unittest.TestCase):
         latency_cmd = scanner._build_latency_command(cfg["scan"], "ip.txt")
         self.assertNotIn("-cfcolo", latency_cmd)
         self.assertNotIn("-httping", latency_cmd)
-        download_cmd = scanner._build_download_command(cfg["scan"])
+        download_cmd = scanner._build_download_command(cfg["scan"], self.root / "work")
         self.assertEqual(download_cmd[download_cmd.index("-dn") + 1], "2")
 
     def test_command_uses_settings(self):
@@ -199,12 +199,12 @@ class ScannerTests(unittest.TestCase):
             "https://cf.xiu2.xyz/url",
         )
 
-        download_cmd = scanner._build_download_command(cfg["scan"])
+        download_cmd = scanner._build_download_command(cfg["scan"], self.root / "work")
         self.assertEqual(download_cmd[download_cmd.index("-dn") + 1], "2")
         self.assertEqual(download_cmd[download_cmd.index("-dt") + 1], "5")
         self.assertEqual(download_cmd[download_cmd.index("-sl") + 1], "2")
-        self.assertEqual(download_cmd[download_cmd.index("-f") + 1], "download-ip.txt")
-        self.assertEqual(download_cmd[download_cmd.index("-o") + 1], "download.csv")
+        self.assertEqual(Path(download_cmd[download_cmd.index("-f") + 1]).name, "download-ip.txt")
+        self.assertEqual(Path(download_cmd[download_cmd.index("-o") + 1]).name, "download.csv")
         self.assertEqual(
             download_cmd[download_cmd.index("-url") + 1],
             "https://cf.xiu2.xyz/url",
@@ -215,7 +215,7 @@ class ScannerTests(unittest.TestCase):
         scanner = self.scanner(cfg)
         latency_cmd = scanner._build_latency_command(cfg["scan"], "ip.txt")
         self.assertNotIn("-httping", latency_cmd)
-        download_cmd = scanner._build_download_command(cfg["scan"])
+        download_cmd = scanner._build_download_command(cfg["scan"], self.root / "work")
         self.assertNotIn("-sl", download_cmd)
 
     def test_two_stage_scan_and_publish(self):
@@ -223,13 +223,13 @@ class ScannerTests(unittest.TestCase):
         summary = self.scanner(cfg).run("manual")
         self.assertTrue(summary["ok"])
         info = summary["versions"]["ipv4"]
-        self.assertNotIn("groups", info)
-        self.assertEqual(info["latency_candidates"], 3)
+        group = info["groups"][0]
+        self.assertEqual(group["latency_rows"], 3)
         # 阶段二：最低速度 1 MB/s，0.2 MB/s 的 1.1.1.3 被过滤
-        self.assertEqual([row["ip"] for row in info["best"]], ["1.1.1.1", "1.1.1.2"])
+        self.assertEqual([row["ip"] for row in group["best"]], ["1.1.1.1", "1.1.1.2"])
         run_dir = self.data_dir / "history" / summary["run_id"]
-        self.assertTrue((run_dir / "ipv4" / "download.csv").exists())
-        self.assertTrue((run_dir / "ipv4" / "download-ip.txt").exists())
+        self.assertTrue((run_dir / "ipv4" / "all" / "download.csv").exists())
+        self.assertTrue((run_dir / "ipv4" / "all" / "download-ip.txt").exists())
         publish_run_summary(run_dir, summary)
         publish_latest(self.data_dir, run_dir, summary)
         latest = load_latest(self.data_dir)
@@ -244,7 +244,7 @@ class ScannerTests(unittest.TestCase):
         summary = self.scanner(cfg).run("manual")
         info = summary["versions"]["ipv4"]
         self.assertFalse(info["ok"])
-        self.assertIn("最低速度", info["error"])
+        self.assertIn("最低速度", info["groups"][0]["error"])
 
     def test_stop_scan(self):
         cfg = make_config(ip_version="ipv4")
@@ -272,14 +272,14 @@ class ScannerTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"FAKE_CFST_EMPTY": "1"}):
             summary = self.scanner(cfg).run("manual")
         self.assertFalse(summary["ok"])
-        self.assertIn("没有解析到", summary["versions"]["ipv4"]["error"])
+        self.assertIn("没有解析到", summary["versions"]["ipv4"]["groups"][0]["error"])
 
     def test_zero_speed_warns(self):
         cfg = make_config(ip_version="ipv4", top_n=3, min_speed_mbs=None)
         with mock.patch.dict(os.environ, {"FAKE_CFST_ZERO_SPEED": "1"}):
             summary = self.scanner(cfg).run("manual")
         info = summary["versions"]["ipv4"]
-        self.assertIn("0.00 MB/s", info.get("warning") or "")
+        self.assertIn("0.00 MB/s", info["groups"][0].get("warning") or "")
 
 
 class SchedulerTests(unittest.TestCase):

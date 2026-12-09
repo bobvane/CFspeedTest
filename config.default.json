@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "schedule": {
     "enabled": true,
     "mode": "daily",
@@ -24,7 +24,10 @@
     "download_seconds": 8,
     "min_speed_mbs": 0.5,
     "latency_url": "https://cf.xiu2.xyz/url",
-    "download_url": "https://cf.xiu2.xyz/url"
+    "download_url": "https://cf.xiu2.xyz/url",
+    "region_mode": "all",
+    "regions": [],
+    "per_region_top_n": 10
   },
   "storage": {
     "retain_days": 30,

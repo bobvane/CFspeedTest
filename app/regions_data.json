@@ -1,0 +1,477 @@
+[
+  {
+    "id": "us",
+    "name": "美国",
+    "short": "US",
+    "flag": "🇺🇸",
+    "airports": [
+      "LAX",
+      "SJC",
+      "SEA",
+      "SFO",
+      "DFW",
+      "ORD",
+      "IAD",
+      "EWR",
+      "ATL",
+      "MIA",
+      "DEN",
+      "BOS"
+    ]
+  },
+  {
+    "id": "jp",
+    "name": "日本",
+    "short": "JP",
+    "flag": "🇯🇵",
+    "airports": [
+      "NRT",
+      "KIX"
+    ]
+  },
+  {
+    "id": "sg",
+    "name": "新加坡",
+    "short": "SG",
+    "flag": "🇸🇬",
+    "airports": [
+      "SIN"
+    ]
+  },
+  {
+    "id": "kr",
+    "name": "韩国",
+    "short": "KR",
+    "flag": "🇰🇷",
+    "airports": [
+      "ICN"
+    ]
+  },
+  {
+    "id": "tw",
+    "name": "台湾",
+    "short": "TW",
+    "flag": "🇹🇼",
+    "airports": [
+      "TPE",
+      "KHH"
+    ]
+  },
+  {
+    "id": "hk",
+    "name": "香港",
+    "short": "HK",
+    "flag": "🇭🇰",
+    "airports": [
+      "HKG"
+    ]
+  },
+  {
+    "id": "germany",
+    "name": "德国",
+    "short": "DE",
+    "flag": "🇩🇪",
+    "airports": [
+      "FRA",
+      "DUS"
+    ]
+  },
+  {
+    "id": "united_kingdom",
+    "name": "英国",
+    "short": "GB",
+    "flag": "🇬🇧",
+    "airports": [
+      "LHR",
+      "MAN"
+    ]
+  },
+  {
+    "id": "france",
+    "name": "法国",
+    "short": "FR",
+    "flag": "🇫🇷",
+    "airports": [
+      "CDG",
+      "MRS"
+    ]
+  },
+  {
+    "id": "netherlands",
+    "name": "荷兰",
+    "short": "NL",
+    "flag": "🇳🇱",
+    "airports": [
+      "AMS"
+    ]
+  },
+  {
+    "id": "canada",
+    "name": "加拿大",
+    "short": "CA",
+    "flag": "🇨🇦",
+    "airports": [
+      "YYZ",
+      "YVR"
+    ]
+  },
+  {
+    "id": "australia",
+    "name": "澳大利亚",
+    "short": "AU",
+    "flag": "🇦🇺",
+    "airports": [
+      "SYD",
+      "MEL",
+      "BNE",
+      "PER",
+      "ADL"
+    ]
+  },
+  {
+    "id": "india",
+    "name": "印度",
+    "short": "IN",
+    "flag": "🇮🇳",
+    "airports": [
+      "BOM",
+      "DEL",
+      "BLR",
+      "MAA",
+      "CCU"
+    ]
+  },
+  {
+    "id": "malaysia",
+    "name": "马来西亚",
+    "short": "MY",
+    "flag": "🇲🇾",
+    "airports": [
+      "KUL"
+    ]
+  },
+  {
+    "id": "thailand",
+    "name": "泰国",
+    "short": "TH",
+    "flag": "🇹🇭",
+    "airports": [
+      "BKK"
+    ]
+  },
+  {
+    "id": "vietnam",
+    "name": "越南",
+    "short": "VN",
+    "flag": "🇻🇳",
+    "airports": [
+      "SGN",
+      "HAN"
+    ]
+  },
+  {
+    "id": "russia",
+    "name": "俄罗斯",
+    "short": "RU",
+    "flag": "🇷🇺",
+    "airports": [
+      "MOW",
+      "LED",
+      "VVO"
+    ]
+  },
+  {
+    "id": "brazil",
+    "name": "巴西",
+    "short": "BR",
+    "flag": "🇧🇷",
+    "airports": [
+      "GRU",
+      "GIG"
+    ]
+  },
+  {
+    "id": "sweden",
+    "name": "瑞典",
+    "short": "SE",
+    "flag": "🇸🇪",
+    "airports": [
+      "ARN"
+    ]
+  },
+  {
+    "id": "switzerland",
+    "name": "瑞士",
+    "short": "CH",
+    "flag": "🇨🇭",
+    "airports": [
+      "ZRH"
+    ]
+  },
+  {
+    "id": "poland",
+    "name": "波兰",
+    "short": "PL",
+    "flag": "🇵🇱",
+    "airports": [
+      "WAW"
+    ]
+  },
+  {
+    "id": "italy",
+    "name": "意大利",
+    "short": "IT",
+    "flag": "🇮🇹",
+    "airports": [
+      "MXP",
+      "FCO"
+    ]
+  },
+  {
+    "id": "spain",
+    "name": "西班牙",
+    "short": "ES",
+    "flag": "🇪🇸",
+    "airports": [
+      "MAD",
+      "BCN"
+    ]
+  },
+  {
+    "id": "uae",
+    "name": "阿联酋",
+    "short": "AE",
+    "flag": "🇦🇪",
+    "airports": [
+      "DXB"
+    ]
+  },
+  {
+    "id": "turkey",
+    "name": "土耳其",
+    "short": "TR",
+    "flag": "🇹🇷",
+    "airports": [
+      "IST"
+    ]
+  },
+  {
+    "id": "south_africa",
+    "name": "南非",
+    "short": "ZA",
+    "flag": "🇿🇦",
+    "airports": [
+      "JNB",
+      "CPT"
+    ]
+  },
+  {
+    "id": "finland",
+    "name": "芬兰",
+    "short": "FI",
+    "flag": "🇫🇮",
+    "airports": [
+      "HEL"
+    ]
+  },
+  {
+    "id": "norway",
+    "name": "挪威",
+    "short": "NO",
+    "flag": "🇳🇴",
+    "airports": [
+      "OSL"
+    ]
+  },
+  {
+    "id": "denmark",
+    "name": "丹麦",
+    "short": "DK",
+    "flag": "🇩🇰",
+    "airports": [
+      "CPH"
+    ]
+  },
+  {
+    "id": "ireland",
+    "name": "爱尔兰",
+    "short": "IE",
+    "flag": "🇮🇪",
+    "airports": [
+      "DUB"
+    ]
+  },
+  {
+    "id": "austria",
+    "name": "奥地利",
+    "short": "AT",
+    "flag": "🇦🇹",
+    "airports": [
+      "VIE"
+    ]
+  },
+  {
+    "id": "czechia",
+    "name": "捷克",
+    "short": "CZ",
+    "flag": "🇨🇿",
+    "airports": [
+      "PRG"
+    ]
+  },
+  {
+    "id": "portugal",
+    "name": "葡萄牙",
+    "short": "PT",
+    "flag": "🇵🇹",
+    "airports": [
+      "LIS"
+    ]
+  },
+  {
+    "id": "israel",
+    "name": "以色列",
+    "short": "IL",
+    "flag": "🇮🇱",
+    "airports": [
+      "TLV"
+    ]
+  },
+  {
+    "id": "mexico",
+    "name": "墨西哥",
+    "short": "MX",
+    "flag": "🇲🇽",
+    "airports": [
+      "MEX"
+    ]
+  },
+  {
+    "id": "argentina",
+    "name": "阿根廷",
+    "short": "AR",
+    "flag": "🇦🇷",
+    "airports": [
+      "EZE"
+    ]
+  },
+  {
+    "id": "saudi_arabia",
+    "name": "沙特",
+    "short": "SA",
+    "flag": "🇸🇦",
+    "airports": [
+      "RUH",
+      "JED",
+      "DMM"
+    ]
+  },
+  {
+    "id": "indonesia",
+    "name": "印尼",
+    "short": "ID",
+    "flag": "🇮🇩",
+    "airports": [
+      "CGK"
+    ]
+  },
+  {
+    "id": "philippines",
+    "name": "菲律宾",
+    "short": "PH",
+    "flag": "🇵🇭",
+    "airports": [
+      "MNL"
+    ]
+  },
+  {
+    "id": "new_zealand",
+    "name": "新西兰",
+    "short": "NZ",
+    "flag": "🇳🇿",
+    "airports": [
+      "AKL"
+    ]
+  },
+  {
+    "id": "lithuania",
+    "name": "立陶宛",
+    "short": "LT",
+    "flag": "🇱🇹",
+    "airports": [
+      "VNO"
+    ]
+  },
+  {
+    "id": "latvia",
+    "name": "拉脱维亚",
+    "short": "LV",
+    "flag": "🇱🇻",
+    "airports": [
+      "RIX"
+    ]
+  },
+  {
+    "id": "estonia",
+    "name": "爱沙尼亚",
+    "short": "EE",
+    "flag": "🇪🇪",
+    "airports": [
+      "TLL"
+    ]
+  },
+  {
+    "id": "romania",
+    "name": "罗马尼亚",
+    "short": "RO",
+    "flag": "🇷🇴",
+    "airports": [
+      "OTP"
+    ]
+  },
+  {
+    "id": "hungary",
+    "name": "匈牙利",
+    "short": "HU",
+    "flag": "🇭🇺",
+    "airports": [
+      "BUD"
+    ]
+  },
+  {
+    "id": "greece",
+    "name": "希腊",
+    "short": "GR",
+    "flag": "🇬🇷",
+    "airports": [
+      "ATH"
+    ]
+  },
+  {
+    "id": "bulgaria",
+    "name": "保加利亚",
+    "short": "BG",
+    "flag": "🇧🇬",
+    "airports": [
+      "SOF"
+    ]
+  },
+  {
+    "id": "ukraine",
+    "name": "乌克兰",
+    "short": "UA",
+    "flag": "🇺🇦",
+    "airports": [
+      "KBP"
+    ]
+  },
+  {
+    "id": "kazakhstan",
+    "name": "哈萨克斯坦",
+    "short": "KZ",
+    "flag": "🇰🇿",
+    "airports": [
+      "ALA"
+    ]
+  }
+]

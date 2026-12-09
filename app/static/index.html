@@ -91,6 +91,21 @@
   #schedule-times { width: 170px; }
   #interval-hours { width: 78px; }
   .hidden { display: none !important; }
+  .region-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 14px; }
+  .chip {
+    cursor: pointer; border: 1px solid var(--line); background: #0b1526;
+    color: var(--muted); border-radius: 999px; padding: 5px 10px; font-size: 12px;
+    transition: .15s ease; user-select: none; line-height: 1.4;
+  }
+  .chip:hover { border-color: #35507a; color: var(--text); }
+  .chip.active { border-color: rgba(56, 189, 248, .65); background: rgba(56, 189, 248, .13); color: var(--accent); }
+  .chip.disabled { opacity: .35; cursor: not-allowed; }
+  .chip .flag { width: 16px; height: 12px; object-fit: cover; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .version-badge { position: relative; cursor: default; }
+  .version-badge .tip { position: absolute; top: -6px; right: -6px; }
+  .region-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin: 16px 0 8px; padding-top: 12px; border-top: 1px solid rgba(34, 48, 75, .65); }
+  .region-head h3 { margin: 0; font-size: 14px; font-weight: 650; }
+  .region-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
   button.small { padding: 5px 10px; font-size: 12px; }
   .hint { color: var(--muted); font-size: 12px; }
   button, .btn {
@@ -209,7 +224,10 @@
     </div>
     <div class="spacer"></div>
     <span class="badge"><span id="status-dot" class="dot"></span><span id="status-text">连接中…</span></span>
-    <span class="badge" id="version-badge">v-</span>
+    <span class="badge version-badge" id="version-badge" title="">
+      <span class="dot tip" id="version-dot" hidden></span>
+      <span id="version-text">v-</span>
+    </span>
   </header>
 
   <div class="stats">
@@ -252,6 +270,12 @@
     </div>
     <div class="panel-body">
       <div class="settings-row">
+        <label><input type="radio" name="region-mode" value="all" onchange="onRegionModeChange()"> 全部地区</label>
+        <label><input type="radio" name="region-mode" value="selected" onchange="onRegionModeChange()"> 指定地区</label>
+        <span class="hint" id="region-mode-hint">全部地区：不限制边缘，按总数保留</span>
+      </div>
+      <div class="region-chips" id="region-chips"></div>
+      <div class="settings-row">
         <label>IP 协议
           <select id="ip-version" onchange="onFieldChange()">
             <option value="ipv4">IPv4（默认）</option>
@@ -289,13 +313,13 @@
       </div>
       <div class="settings-row">
         <label>保留数量
-          <select id="top-n" onchange="onFieldChange()">
+          <select id="per-region-top-n" onchange="onFieldChange()">
             <option value="10">10 个</option>
             <option value="20">20 个</option>
             <option value="30">30 个</option>
           </select>
         </label>
-        <span class="hint">最终保留的 IP 数量，同时作为下载测速数量</span>
+        <span class="hint">指定地区：每个地区各保留 N 个；全部地区：总共保留 N 个</span>
       </div>
       <div class="settings-row">
         <label><input type="checkbox" id="schedule-enabled" onchange="onScheduleChange()"> 启用定时扫描</label>
@@ -379,6 +403,7 @@ const state = {
   history: [],
   settings: null,
   draft: null,
+  selectedRegions: new Set(),
   settingsDirty: false,
   timer: null,
   token: localStorage.getItem('cfip_token') || '',
@@ -469,6 +494,10 @@ function applySettingsData(data, force = false) {
   if (force || !state.settingsDirty || !state.draft) {
     state.draft = {
       top_n: Number(data.top_n || 10),
+      region_mode: data.region_mode || 'all',
+      regions: [...(data.regions || [])],
+      per_region_top_n: Number(data.per_region_top_n || 10),
+      region_groups: Array.isArray(data.region_groups) ? data.region_groups : [],
       ip_version: data.ip_version || 'ipv4',
       mode: data.mode || 'httping',
       port: Number(data.port || 443),
@@ -487,6 +516,7 @@ function applySettingsData(data, force = false) {
       schedule_times: [...(data.schedule_times || [])],
       interval_hours: Number(data.interval_hours || 6),
     };
+    state.selectedRegions = new Set(state.draft.regions);
     state.settingsDirty = false;
   }
   renderSettings();
@@ -494,6 +524,32 @@ function applySettingsData(data, force = false) {
 
 function fmtNumber(value) {
   return value === '' || value === null || value === undefined ? '' : String(value);
+}
+
+function flagSvg(code) {
+  const letters = String(code || 'XX').toUpperCase().slice(0, 2);
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12" viewBox="0 0 16 12">' +
+    '<rect width="16" height="12" rx="2" fill="#1e2a44"/>' +
+    '<text x="8" y="9" font-size="7" text-anchor="middle" fill="#9fb4d8" font-family="Arial">' + letters + '</text></svg>';
+}
+
+function onRegionModeChange() {
+  if (!state.draft) return;
+  if (state.status && state.status.status === 'scanning') return;
+  const checked = document.querySelector('input[name="region-mode"]:checked');
+  state.draft.region_mode = checked ? checked.value : 'all';
+  state.settingsDirty = true;
+  renderSettings();
+}
+
+function toggleRegion(id) {
+  if (!state.draft || state.draft.region_mode !== 'selected') return;
+  if (state.status && state.status.status === 'scanning') return;
+  if (state.selectedRegions.has(id)) state.selectedRegions.delete(id);
+  else state.selectedRegions.add(id);
+  state.draft.regions = [...state.selectedRegions];
+  state.settingsDirty = true;
+  renderSettings();
 }
 
 function renderSettings() {
@@ -505,14 +561,22 @@ function renderSettings() {
   }
   const scanning = !!(state.status && state.status.status === 'scanning');
 
-  const count = Number(draft.top_n || 10);
-  const select = document.getElementById('top-n');
-  if (![...select.options].some(option => Number(option.value) === count)) {
-    const option = document.createElement('option');
-    option.value = String(count);
-    option.textContent = `${count} 个`;
-    select.appendChild(option);
+  const selectedMode = draft.region_mode === 'selected';
+  document.querySelectorAll('input[name="region-mode"]').forEach(el => {
+    el.checked = el.value === draft.region_mode;
+    el.disabled = scanning;
+  });
+  const chips = document.getElementById('region-chips');
+  if (chips) {
+    chips.innerHTML = (draft.region_groups || []).map(group => {
+      const active = state.selectedRegions.has(group.id);
+      const classes = ['chip', active ? 'active' : '', (selectedMode && !scanning) ? '' : 'disabled'].join(' ');
+      const title = `${group.name} · ${(group.airports || []).join('/')}`;
+      return `<button type="button" class="${classes}" title="${esc(title)}" onclick="toggleRegion('${esc(group.id)}')" ${(selectedMode && !scanning) ? '' : 'disabled'}><img class="flag" src="data:image/svg+xml;utf8,${encodeURIComponent(flagSvg(group.short))}" alt="">${esc(group.short)}</button>`;
+    }).join('');
   }
+  const count = Number(draft.per_region_top_n || 10);
+  const select = document.getElementById('per-region-top-n');
   select.value = String(count);
   select.disabled = scanning;
 
@@ -543,8 +607,17 @@ function renderSettings() {
   setValue('latency-tests', fmtNumber(draft.latency_tests || 3));
 
   const modeLabel = draft.mode === 'tcping' ? 'TCPing' : 'HTTPing';
+  const regionLabel = selectedMode
+    ? `${state.selectedRegions.size} 个地区 × ${count} 个`
+    : `全部地区 · ${count} 个`;
   document.getElementById('settings-summary').textContent =
-    `${modeLabel} · 保留 ${count} 个` + (state.settingsDirty ? ' · 未保存' : '');
+    `${modeLabel} · ${regionLabel}` + (state.settingsDirty ? ' · 未保存' : '');
+  const hint = document.getElementById('region-mode-hint');
+  if (hint) {
+    hint.textContent = selectedMode
+      ? '每个地区单独扫描一轮，各保留 N 个；不足 N 个就输出实际数量'
+      : '不限制地区，按下载速度+延迟综合排序保留总数 N 个';
+  }
 
   const scheduleEnabled = !!draft.schedule_enabled;
   const scheduleMode = draft.schedule_mode || 'daily';
@@ -616,7 +689,7 @@ function restoreDefaultUrl(id) {
 function onFieldChange() {
   if (!state.draft) return;
   if (state.status && state.status.status === 'scanning') return;
-  state.draft.top_n = Number(document.getElementById('top-n').value || 10);
+  state.draft.per_region_top_n = Number(document.getElementById('per-region-top-n').value || 10);
   state.draft.ip_version = document.getElementById('ip-version').value;
   state.draft.mode = document.getElementById('scan-mode').value;
   state.draft.port = Number(document.getElementById('scan-port').value || 443);
@@ -645,6 +718,10 @@ async function saveSettings(startScan = true) {
 
   syncScheduleDraft();
   const d = state.draft;
+  if (d.region_mode === 'selected' && state.selectedRegions.size === 0) {
+    toast('指定地区模式至少选择一个地区');
+    return;
+  }
   const scheduleEnabled = document.getElementById('schedule-enabled').checked;
   const scheduleMode = document.getElementById('schedule-mode').value;
   const times = state.draft.schedule_times || [];
@@ -671,7 +748,10 @@ async function saveSettings(startScan = true) {
   saveOnlyButton.disabled = true;
   try {
     const result = await postWithToken('/api/settings', {
-      top_n: d.top_n,
+      top_n: d.per_region_top_n,
+      region_mode: d.region_mode,
+      regions: [...state.selectedRegions],
+      per_region_top_n: d.per_region_top_n,
       ip_version: d.ip_version,
       mode: d.mode,
       port: d.port,
@@ -709,8 +789,39 @@ async function saveSettings(startScan = true) {
   }
 }
 
+async function checkVersion() {
+  try {
+    const { response, data } = await api('/api/version');
+    if (!response.ok || !data) return;
+    const badge = document.getElementById('version-badge');
+    const dot = document.getElementById('version-dot');
+    const textEl = document.getElementById('version-text');
+    if (textEl) textEl.textContent = 'v' + (data.current || '-');
+    if (data.has_update && data.latest) {
+      if (dot) dot.hidden = false;
+      if (badge) {
+        badge.title = `有新版本 v${data.latest} 可更新（当前 v${data.current}）`;
+        badge.style.cursor = 'pointer';
+        badge.onclick = () => data.url && window.open(data.url, '_blank', 'noopener');
+      }
+    } else {
+      if (dot) dot.hidden = true;
+      if (badge) {
+        badge.title = data.latest
+          ? `当前已是最新版本（v${data.current}）`
+          : '无法检查更新（网络或接口不可用）';
+        badge.style.cursor = 'default';
+        badge.onclick = null;
+      }
+    }
+  } catch (error) {
+    /* 版本检查失败不影响页面 */
+  }
+}
+
 async function refresh(showToast = false) {
   try {
+    checkVersion();
     const [statusRes, latestRes, historyRes, settingsRes] = await Promise.all([
       api('/api/status'), api('/api/latest'), api('/api/history'), api('/api/settings')
     ]);
@@ -749,9 +860,14 @@ function render() {
 function renderStatus() {
   const s = state.status;
   if (!s) return;
-  document.getElementById('version-badge').textContent = 'v' + (s.version || '-');
+  const versionText = document.getElementById('version-text');
+  if (versionText && s.version) versionText.textContent = 'v' + s.version;
   const cfg = state.draft || state.settings;
-  const regionText = cfg ? ` · 保留 ${cfg.top_n || 10} 个` : '';
+  const regionText = cfg
+    ? (cfg.region_mode === 'selected'
+        ? ` · ${state.selectedRegions.size} 个地区 × ${cfg.per_region_top_n} 个`
+        : ` · 全部地区 · ${cfg.top_n || cfg.per_region_top_n || 10} 个`)
+    : '';
 
   if (s.status === 'scanning') {
     setStatusBadge('run', '测速中');
@@ -845,6 +961,25 @@ function renderBestTable(best) {
   return `<div class="table-wrap"><table><thead><tr><th>#</th><th>IP 地址</th><th>平均延迟</th><th>丢包率</th><th>下载速度</th><th>地区</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
+function renderBestTable(best) {
+  if (!best.length) {
+    return '<div class="empty">本轮没有满足条件的 IP。</div>';
+  }
+  const rows = best.map((row, index) => {
+    const cls = index === 0 ? ' class="best-row"' : '';
+    return `<tr${cls}>
+      <td class="rank">${index + 1}</td>
+      <td class="ip">${esc(row.ip)}</td>
+      <td class="lat">${Number(row.latency_ms).toFixed(0)} ms</td>
+      <td>${(Number(row.loss) * 100).toFixed(1)}%</td>
+      <td class="speed">${Number(row.speed_mbs).toFixed(2)} MB/s</td>
+      <td class="colo">${esc(row.colo || 'N/A')}</td>
+      <td><button class="copy" onclick="copyText('${esc(row.ip)}')">复制</button></td>
+    </tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table><thead><tr><th>#</th><th>IP 地址</th><th>平均延迟</th><th>丢包率</th><th>下载速度</th><th>地区</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
 function renderLatest() {
   const latest = state.latest;
   const body = document.getElementById('latest-body');
@@ -862,99 +997,50 @@ function renderLatest() {
     <span>状态 <b>${latest.ok ? '成功' : '无可用结果'}</b></span>
   </div>`);
 
-  if (latest.dns) {
-    parts.push(`<div class="notice ${latest.dns.ok ? '' : 'err-notice'}">
-      DNS：${esc(latest.dns.message || latest.dns.error || '未配置')}
-    </div>`);
-  }
-
   for (const version of ['ipv4', 'ipv6']) {
     const info = (latest.versions || {})[version];
     if (!info) continue;
     const best = info.best || [];
+    const groups = info.groups && info.groups.length
+      ? info.groups
+      : [{ id: 'all', name: '全部地区', short: 'ALL', per_region: false, best, ok: info.ok, error: info.error, warning: info.warning, total_rows: info.total_rows }];
     const label = version === 'ipv4' ? 'IPv4' : 'IPv6';
     const tagClass = version === 'ipv4' ? 'v4' : 'v6';
+    const multi = groups.length > 1;
     parts.push(`<div style="margin-top:14px">
       <div class="panel-head" style="padding:0 0 9px;border:0;background:transparent">
         <h2>${label}</h2>
         <span class="tag ${tagClass}">${info.ok ? '成功' : '失败'}</span>
         <span class="tag">可用 ${best.length} 个</span>
+        ${multi ? `<span class="tag">${groups.length} 个地区</span>` : ''}
         <span class="tag">候选结果 ${info.total_rows || 0} 行</span>
         <div class="links">
-          <a class="btn ghost" href="/files/best-${version}.txt" target="_blank" rel="noopener">下载 IP 列表</a>
-          <a class="btn ghost" href="/files/result-${version}.csv" target="_blank" rel="noopener">CSV</a>
+          <a class="btn ghost" href="/files/best-${version}.txt" target="_blank" rel="noopener">下载全部</a>
           <button class="ghost" onclick="copyAll('${version}')">复制全部</button>
         </div>
       </div>`);
 
-    if (info.error) {
-      parts.push(`<div class="notice err-notice">${esc(info.error)}</div>`);
+    for (const group of groups) {
+      if (multi) {
+        const airports = (group.airports || []).join(' / ');
+        parts.push(`<div class="region-head">
+          <h3>${esc(group.name)}</h3>
+          ${airports ? `<span class="region-tag">${esc(airports)}</span>` : ''}
+          <span class="tag ${group.ok ? 'ok' : 'bad'}">${group.ok ? '成功' : '失败'}</span>
+          <span class="tag">可用 ${(group.best || []).length} 个</span>
+          <div class="links">
+            <a class="btn ghost" href="/files/best-${version}-${esc(group.id)}.txt" target="_blank" rel="noopener">下载该地区</a>
+            <button class="ghost" onclick="copyGroup('${version}','${esc(group.id)}')">复制该地区</button>
+          </div>
+        </div>`);
+      }
+      if (group.error) parts.push(`<div class="notice err-notice">${esc(group.error)}</div>`);
+      if (group.warning) parts.push(`<div class="notice">${esc(group.warning)}</div>`);
+      parts.push(renderBestTable(group.best || []));
     }
-    if (info.warning) {
-      parts.push(`<div class="notice">${esc(info.warning)}</div>`);
-    }
-    parts.push(renderBestTable(best));
     parts.push('</div>');
   }
-
   body.innerHTML = parts.join('');
-}
-
-function renderHistory() {
-  const tbody = document.getElementById('history-body');
-  const items = state.history || [];
-  const clearButton = document.getElementById('history-clear');
-  if (clearButton) {
-    clearButton.disabled = !items.length || (state.status && state.status.status === 'scanning');
-  }
-  if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty">暂无历史</td></tr>';
-    return;
-  }
-  tbody.innerHTML = items.map(item => {
-    const v4 = item.best && item.best.ipv4 ? item.best.ipv4.ip : '-';
-    const v6 = item.best && item.best.ipv6 ? item.best.ipv6.ip : '-';
-    return `<tr>
-      <td>${esc(fmtDate(item.started_at))}</td>
-      <td>${esc(triggerLabel(item.trigger))}</td>
-      <td class="top-ip">${esc(v4)}</td>
-      <td class="top-ip">${esc(v6)}</td>
-      <td>${esc(fmtDuration(item.duration_seconds))}</td>
-      <td><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.ok ? '成功' : '失败'}</span></td>
-      <td><button class="copy danger" onclick="deleteHistory('${esc(item.run_id)}')">删除</button></td>
-    </tr>`;
-  }).join('');
-}
-
-async function deleteHistory(runId) {
-  if (state.status && state.status.status === 'scanning') {
-    toast('测速中，请等待完成后再删除历史');
-    return;
-  }
-  if (!confirm(`删除历史记录 ${runId}？\n对应的 history 目录也会被删除。`)) return;
-  const result = await postWithToken('/api/history/delete', { run_id: runId });
-  if (!result.response.ok) {
-    toast((result.data && result.data.error) || `删除失败（${result.response.status}）`);
-    return;
-  }
-  toast('历史记录已删除');
-  await refresh(false);
-}
-
-async function clearHistory() {
-  if (state.status && state.status.status === 'scanning') {
-    toast('测速中，请等待完成后再清空历史');
-    return;
-  }
-  if (!(state.history || []).length) return;
-  if (!confirm('确定清空全部历史记录？\nhistory 目录下的所有记录目录都会被删除。')) return;
-  const result = await postWithToken('/api/history/clear', {});
-  if (!result.response.ok) {
-    toast((result.data && result.data.error) || `清空失败（${result.response.status}）`);
-    return;
-  }
-  toast(`已清空历史记录${result.data && result.data.removed ? '（' + result.data.removed + ' 项）' : ''}`);
-  await refresh(false);
 }
 
 async function triggerScan() {
@@ -1000,6 +1086,15 @@ async function copyText(text) {
   } catch (error) {
     toast('复制失败，请手动选择');
   }
+}
+
+function copyGroup(version, groupId) {
+  const info = ((state.latest || {}).versions || {})[version] || {};
+  const group = (info.groups || []).find(item => item.id === groupId);
+  const list = group ? (group.best || []) : [];
+  const text = list.map(row => row.ip).join('\n');
+  if (text) copyText(text);
+  else toast('没有可复制的 IP');
 }
 
 function copyAll(version) {

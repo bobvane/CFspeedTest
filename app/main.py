@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import __version__
 from .config import DEFAULTS, DOWNLOAD_URL, LATENCY_URL, PORT_OPTIONS, TIME_RE, load_config
+from .regions import public_region_groups
 from .dnsupdate import update_dns
 from .notify import send as send_notify
 from .scanner import Scanner
@@ -359,6 +360,9 @@ class Service:
             status["interval_hours"] = self.cfg["schedule"].get("interval_hours", 6)
             status["ip_version"] = self.cfg["scan"]["ip_version"]
             status["top_n"] = self.cfg["scan"].get("top_n", 10)
+            status["region_mode"] = self.cfg["scan"].get("region_mode", "all")
+            status["regions"] = list(self.cfg["scan"].get("regions") or [])
+            status["per_region_top_n"] = self.cfg["scan"].get("per_region_top_n", 10)
             status["web_token_required"] = bool(self.cfg["web"]["token"])
         return status
 
@@ -372,6 +376,10 @@ class Service:
                 "mode": scan.get("mode", "httping"),
                 "port": scan.get("port", 443),
                 "port_options": list(PORT_OPTIONS),
+                "region_mode": scan.get("region_mode", "all"),
+                "regions": list(scan.get("regions") or []),
+                "per_region_top_n": scan.get("per_region_top_n", 10),
+                "region_groups": public_region_groups(),
                 "latency_url": scan.get("latency_url", LATENCY_URL),
                 "download_url": scan.get("download_url", DOWNLOAD_URL),
                 "default_urls": {"latency_url": LATENCY_URL, "download_url": DOWNLOAD_URL},
@@ -434,6 +442,26 @@ class Service:
 
             latency_url = url_value("latency_url", LATENCY_URL)
             download_url = url_value("download_url", DOWNLOAD_URL)
+
+            region_mode = str(payload.get("region_mode") or "all")
+            if region_mode not in ("all", "selected"):
+                return False, "region_mode 只支持 all / selected"
+            raw_regions = payload.get("regions", self.cfg["scan"].get("regions") or [])
+            if not isinstance(raw_regions, list):
+                return False, "regions 必须是数组"
+            valid_ids = {g["id"] for g in public_region_groups()}
+            selected_regions = []
+            for item in raw_regions:
+                rid = str(item).strip()
+                if rid in valid_ids and rid not in selected_regions:
+                    selected_regions.append(rid)
+            if region_mode == "selected" and not selected_regions:
+                return False, "指定地区模式至少选择一个地区"
+            per_region_top_n = int(
+                payload.get("per_region_top_n", self.cfg["scan"].get("per_region_top_n", 10))
+            )
+            if not 1 <= per_region_top_n <= 50:
+                return False, "每个地区保留数量必须在 1~50 之间"
             latency_threads = int(payload.get("latency_threads", 50))
             if not 1 <= latency_threads <= 1000:
                 return False, "延迟线程必须在 1~1000 之间"
@@ -490,14 +518,16 @@ class Service:
         )
 
         new_cfg = copy.deepcopy(self.cfg)
-        for legacy_key in ("region_mode", "regions", "per_region_top_n", "cfcolo"):
-            new_cfg["scan"].pop(legacy_key, None)
+        new_cfg["scan"].pop("cfcolo", None)
         new_cfg["scan"]["ip_version"] = ip_version
         new_cfg["scan"]["top_n"] = count
         new_cfg["scan"]["mode"] = scan_mode
         new_cfg["scan"]["port"] = port
         new_cfg["scan"]["latency_url"] = latency_url
         new_cfg["scan"]["download_url"] = download_url
+        new_cfg["scan"]["region_mode"] = region_mode
+        new_cfg["scan"]["regions"] = selected_regions
+        new_cfg["scan"]["per_region_top_n"] = per_region_top_n
         new_cfg["scan"].pop("url", None)
         new_cfg["scan"]["latency_threads"] = latency_threads
         new_cfg["scan"]["latency_tests"] = latency_tests

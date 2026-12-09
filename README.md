@@ -246,7 +246,7 @@ tag 推送后，`docker` 工作流会：
 - `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
-当前版本：`v0.1.9`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+当前版本：`v0.2.0`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ### 5.6 上游 CFST 版本自动检查
 
@@ -296,11 +296,14 @@ tag 推送后，`docker` 工作流会：
 
 Web 页面可以直接修改这些定时设置，修改后不需要手动编辑配置文件。`interval` 模式的间隔从上次扫描完成/触发时间开始计算，不会因为页面刷新而重置。
 
-### 6.2 测速
+### 6.2 测速与地区
 
 ```json
 "scan": {
   "ip_version": "ipv4",
+  "region_mode": "all",
+  "regions": [],
+  "per_region_top_n": 10,
   "mode": "httping",
   "port": 443,
   "top_n": 10,
@@ -308,60 +311,55 @@ Web 页面可以直接修改这些定时设置，修改后不需要手动编辑�
   "timeout_minutes": 90,
   "latency_threads": 50,
   "latency_tests": 3,
-  "max_latency_ms": 300,
+  "max_latency_ms": 1000,
   "max_loss_rate": 0.1,
   "download_seconds": 8,
   "min_speed_mbs": 0.5,
-  "latency_url": "https://www.gstatic.com/generate_204",
-  "download_url": "https://speed.cloudflare.com/__down?bytes=100000000"
+  "latency_url": "https://cf.xiu2.xyz/url",
+  "download_url": "https://cf.xiu2.xyz/url"
 }
 ```
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `ip_version` | `ipv4` | `ipv4` / `ipv6` / `both`；`both` 会顺序跑两轮 |
-| `mode` | `httping` | `httping`：HTTP 延迟测速，能获取地区码；`tcping`：TCP 握手测速，更快但没有地区码 |
-| `port` | `443` | 测速端口，Web 只提供 `443 / 2053 / 2083 / 2087 / 2096 / 8443` |
-| `top_n` | `10` | 保留的 IP 数量（1~50），同时作为下载测速数量 `-dn` |
-| `candidate_file` | 空 | 自定义 IP 段文件；为空时用镜像内置的 `ip.txt` / `ipv6.txt` |
-| `timeout_minutes` | `90` | 单个阶段超时（延迟/下载各一次） |
-| `latency_threads` | `50` | 延迟测速线程数（CFST `-n`，1~1000） |
-| `latency_tests` | `3` | 每个 IP 的延迟测速次数（CFST `-t`，1~20） |
-| `max_latency_ms` | `1000` | 平均延迟上限（CFST `-tl`） |
-| `max_loss_rate` | `0.1` | 丢包率上限（CFST `-tlr`，0~1） |
-| `download_seconds` | `8` | 单个 IP 下载测速最长时间（CFST `-dt`，1~120 秒） |
-| `min_speed_mbs` | `0.5` | 最低下载速度（CFST `-sl`），低于该值的 IP 不进入最终列表 |
-| `latency_url` | `https://cf.xiu2.xyz/url` | 延迟测速地址，可在 Web 修改，旁边有「默认」按钮 |
-| `download_url` | `https://cf.xiu2.xyz/url` | 下载测速地址，可在 Web 修改，旁边有「默认」按钮 |
+| `region_mode` | `all` | `all`：不限制边缘，保留总数 `top_n`；`selected`：每个选中地区各保留 `per_region_top_n` |
+| `regions` | `[]` | `selected` 模式的地区 id，例如 `["us", "jp"]` |
+| `per_region_top_n` | `10` | 每个地区保留的 IP 数（1~50，Web 提供 10/20/30） |
+| `top_n` | `10` | `all` 模式保留数量 |
+| `mode` | `httping` | 延迟模式：HTTPing 能获取地区码；TCPing 更快但无地区码 |
+| `port` | `443` | 测速端口，只支持 `443 / 2053 / 2083 / 2087 / 2096 / 8443` |
+| `latency_threads` / `latency_tests` | `50` / `3` | CFST `-n` / `-t` |
+| `max_latency_ms` | `1000` | CFST `-tl`，留空自动回落默认值 |
+| `max_loss_rate` | `0.1` | CFST `-tlr`，留空自动回落默认值 |
+| `download_seconds` | `8` | CFST `-dt` |
+| `min_speed_mbs` | `0.5` | CFST `-sl`，低于该速度不进最终列表 |
+| `latency_url` / `download_url` | `https://cf.xiu2.xyz/url` | 可在 Web 修改，旁边有「默认」按钮 |
 
-**为什么分成两个地址：**
+#### 地区是怎么实现的
 
-CFST 只有一个 `-url`，但延迟测速和下载测速的诉求不同：
-
-- 默认两个地址都是 `https://cf.xiu2.xyz/url`，实测可用
-- 你也可以改成自建地址：延迟用一个稳定的 204 地址，下载用一个大文件地址
-- 如果改错或地址失效，点输入框旁的「默认」按钮即可恢复
-
-所以程序分两阶段执行：
+Web 上选「美国」，后台会把该国对应的 **Cloudflare 边缘机场码（IATA）** 附加到 `-cfcolo`：
 
 ```text
-阶段一（延迟扫描）
-cfst -httping -n 50 -t 3 -tp 443 -tl 300 -tlr 0.1 -dd -p 0      -f candidates-ipv4.txt -o latency.csv      -url https://www.gstatic.com/generate_204
-
-阶段二（下载测速，只测延迟最低的 top_n 个）
-cfst -dn 10 -dt 8 -tp 443 -sl 0.5 -p 0      -f download-ip.txt -o download.csv      -url https://speed.cloudflare.com/__down?bytes=100000000
+美国 → LAX,SJC,SEA,SFO,DFW,ORD,IAD,EWR,ATL,MIA,DEN,BOS
+日本 → NRT,KIX
+新加坡 → SIN
 ```
 
-- 阶段一用 `-dd` 只做延迟扫描，速度快
-- 阶段二只测阶段一选出的 IP，不会重复扫描全部候选
-- 最终结果按下载速度排序，再经过最低速度过滤
+每个地区单独跑一轮，流程是：
 
-说明：
+```text
+阶段一：cfst -httping -cfcolo <该地区机场码> -dd
+        按延迟排序，取延迟最低的 N 个作为候选
 
-- **HTTPing 与 TCPing**：HTTPing 能拿到 `cf-ray` 地区码、更接近真实访问；TCPing 只做 TCP 握手，更快但拿不到地区。
-- **空值处理**：延迟上限、丢包上限、最低速度留空时自动使用默认值（300 / 0.1 / 0.5），不会变成「不限制」。
-- **最低速度**：设为 0.5 可过滤掉 0.1 MB/s 这类几乎没有使用价值的 IP。
-- HTTPing 建议保持 `latency_threads` 在 30~50，降低被运营商或 Cloudflare 临时限制的概率。
+阶段二：cfst -dn N -dt 8 -sl 0.5
+        对这 N 个做下载测速，按速度排序取前 N 个
+```
+
+- 某地区不足 N 个时，输出实际数量
+- 某地区完全没有匹配边缘时，该地区会标注失败并给出原因
+- `all` 模式不加 `-cfcolo`，按速度+延迟综合保留前 N 个
+
+> 注意：`-cfcolo` 只在 HTTPing 模式下生效；切到 TCPing 时地区限制会被忽略。
 
 ### 6.3 存储
 

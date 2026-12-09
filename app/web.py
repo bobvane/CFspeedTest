@@ -55,6 +55,10 @@ class CfipHandler(BaseHTTPRequestHandler):
             self._send_json({"lines": service.get_log_lines()})
         elif path == "/api/settings":
             self._send_json(service.get_settings())
+        elif path == "/api/version":
+            from .updater import check as check_version
+
+            self._send_json(check_version())
         elif path.startswith("/files/"):
             self._serve_latest_file(path[len("/files/") :], query)
         else:
