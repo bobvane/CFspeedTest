@@ -69,9 +69,16 @@ class Scanner:
             "error": None,
             "config": {
                 "ip_version": scan_cfg["ip_version"],
+                "mode": scan_cfg.get("mode", "httping"),
+                "port": scan_cfg.get("port", 443),
                 "top_n": scan_cfg["top_n"],
                 "url": scan_cfg["url"],
-                "cfst_args": scan_cfg["cfst_args"],
+                "latency_threads": scan_cfg.get("latency_threads"),
+                "latency_tests": scan_cfg.get("latency_tests"),
+                "max_latency_ms": scan_cfg.get("max_latency_ms"),
+                "max_loss_rate": scan_cfg.get("max_loss_rate"),
+                "download_seconds": scan_cfg.get("download_seconds"),
+                "min_speed_mbs": scan_cfg.get("min_speed_mbs"),
                 "versions": versions,
             },
             "versions": {},
@@ -176,10 +183,8 @@ class Scanner:
                     rows,
                     scan_cfg["top_n"],
                     min_speed_mbs=scan_cfg.get("min_speed_mbs"),
-                    max_latency_ms=scan_cfg.get("max_latency_ms"),
-                    max_loss_rate=scan_cfg.get("max_loss_rate"),
                 )
-                download_enabled = "-dd" not in scan_cfg["cfst_args"]
+                download_enabled = True
                 if rows and download_enabled and not any(row["speed_mbs"] > 0 for row in rows):
                     info["warning"] = (
                         "下载测速结果全部为 0.00 MB/s，当前列表仅按延迟排序；"
@@ -208,32 +213,24 @@ class Scanner:
 
     def _build_command(self, scan_cfg: dict[str, Any], candidate_name: str) -> list[str]:
         cmd = list(self.cfst_cmd)
-        cmd.extend(scan_cfg["cfst_args"])
-        # 保留数量就是下载测速数量，保证用户选 30 时真的会测 30 个。
-        cmd = self._remove_flag(cmd, "-dn")
-        cmd.extend(["-dn", str(scan_cfg["top_n"])])
-        # 兼容高级用户手动在 cfst_args 里写 -cfcolo 的情况。
-        if "-cfcolo" in cmd and "-httping" not in cmd:
+        if scan_cfg.get("mode") == "httping":
             cmd.append("-httping")
+        cmd.extend(["-n", str(scan_cfg["latency_threads"])])
+        cmd.extend(["-t", str(scan_cfg["latency_tests"])])
+        cmd.extend(["-dn", str(scan_cfg["top_n"])])
+        cmd.extend(["-dt", str(scan_cfg["download_seconds"])])
+        cmd.extend(["-tp", str(scan_cfg["port"])])
+        if scan_cfg.get("max_latency_ms") is not None:
+            cmd.extend(["-tl", str(int(scan_cfg["max_latency_ms"]))])
+        if scan_cfg.get("max_loss_rate") is not None:
+            cmd.extend(["-tlr", f"{float(scan_cfg['max_loss_rate']):g}"])
+        if scan_cfg.get("min_speed_mbs"):
+            cmd.extend(["-sl", f"{float(scan_cfg['min_speed_mbs']):g}"])
         # 放在最后，确保容器自己控制输入输出文件。
-        cmd.extend(["-f", candidate_name, "-o", "result.csv"])
+        cmd.extend(["-f", candidate_name, "-o", "result.csv", "-p", "10"])
         if scan_cfg.get("url"):
             cmd.extend(["-url", scan_cfg["url"]])
         return cmd
-
-    @staticmethod
-    def _remove_flag(cmd: list[str], flag: str) -> list[str]:
-        result: list[str] = []
-        skip_next = False
-        for item in cmd:
-            if skip_next:
-                skip_next = False
-                continue
-            if item == flag:
-                skip_next = True
-                continue
-            result.append(item)
-        return result
 
     def _prepare_candidates(self, version: str, target: Path) -> int:
         custom = self.cfg["scan"].get("candidate_file") or ""

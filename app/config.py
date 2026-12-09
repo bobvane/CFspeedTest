@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import re
-import shlex
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +13,7 @@ log = logging.getLogger(__name__)
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 DEFAULTS: dict[str, Any] = {
-    "version": 2,
+    "version": 3,
     "schedule": {
         "enabled": True,
         "mode": "daily",
@@ -25,21 +24,18 @@ DEFAULTS: dict[str, Any] = {
     },
     "scan": {
         "ip_version": "ipv4",
+        "mode": "httping",
+        "port": 443,
         "top_n": 10,
         "url": "https://cf.xiu2.xyz/url",
         "candidate_file": "",
         "timeout_minutes": 90,
-        "cfst_args": [
-            "-n", "100",
-            "-t", "4",
-            "-dt", "8",
-            "-tl", "300",
-            "-tlr", "0.1",
-            "-p", "10",
-        ],
-        "min_speed_mbs": 0,
-        "max_latency_ms": None,
-        "max_loss_rate": None,
+        "latency_threads": 50,
+        "latency_tests": 3,
+        "max_latency_ms": 300,
+        "max_loss_rate": 0.1,
+        "download_seconds": 8,
+        "min_speed_mbs": 0.5,
     },
     "storage": {"retain_days": 30, "keep_runs": 0},
     "web": {"enabled": True, "host": "0.0.0.0", "port": 1515, "token": ""},
@@ -122,15 +118,16 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     # 清掉旧配置中的相关字段，避免隐藏的地区过滤继续生效。
     for legacy_key in ("region_mode", "regions", "per_region_top_n", "cfcolo"):
         scan.pop(legacy_key, None)
+    # v0.1.7 起延迟/下载参数直接在 Web 设置里维护，不再使用 cfst_args。
+    scan.pop("cfst_args", None)
+    scan["mode"] = "httping" if str(scan.get("mode") or "").lower() == "httping" else "tcping"
+    scan["port"] = _as_int(scan.get("port"), 443, 1, 65535)
     scan["top_n"] = _as_int(scan.get("top_n"), 10, 1, 50)
     scan["timeout_minutes"] = _as_int(scan.get("timeout_minutes"), 90, 5, 720)
-    args = scan.get("cfst_args", [])
-    if isinstance(args, str):
-        args = shlex.split(args)
-    if not isinstance(args, list):
-        args = list(DEFAULTS["scan"]["cfst_args"])
-    scan["cfst_args"] = [str(item) for item in args]
-    scan["url"] = str(scan.get("url") or "")
+    scan["latency_threads"] = _as_int(scan.get("latency_threads"), 50, 1, 1000)
+    scan["latency_tests"] = _as_int(scan.get("latency_tests"), 3, 1, 20)
+    scan["download_seconds"] = _as_int(scan.get("download_seconds"), 8, 1, 120)
+    scan["url"] = str(scan.get("url") or DEFAULTS["scan"]["url"])
     scan["candidate_file"] = str(scan.get("candidate_file") or "")
     for key in ("min_speed_mbs", "max_latency_ms", "max_loss_rate"):
         value = scan.get(key)
@@ -141,6 +138,10 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
                 scan[key] = float(value)
             except (TypeError, ValueError):
                 scan[key] = None
+    # HTTPing 必须依赖测速地址；没有地址时无法得到有效结果。
+    if scan["mode"] == "httping" and not scan["url"]:
+        log.warning("HTTPing 模式需要测速地址，已回退为 TCPing")
+        scan["mode"] = "tcping"
 
     storage = cfg["storage"]
     storage["retain_days"] = _as_int(storage.get("retain_days"), 30, 0, 3650)
@@ -184,8 +185,8 @@ def load_config(data_dir: Path, template_path: Path) -> dict[str, Any]:
     if user_version < 2:
         # v2 起默认不在容器启动时自动测速，避免打开页面就开始跑。
         cfg["schedule"]["run_on_start"] = False
-        log.info("配置版本 %s -> 2：已关闭启动自动测速（run_on_start=false）", user_version)
-    cfg["version"] = 2
+        log.info("配置版本 %s -> 当前版本：已关闭启动自动测速（run_on_start=false）", user_version)
+    cfg["version"] = DEFAULTS["version"]
 
     # 常用环境变量覆盖，方便 docker compose 快速调整。
     if os.environ.get("CFIP_WEB_TOKEN"):

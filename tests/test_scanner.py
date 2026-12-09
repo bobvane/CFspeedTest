@@ -165,19 +165,44 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(generated, "2606:4700::/32\n")
 
     def test_top_n_sets_download_count(self):
-        cfg = make_config(ip_version="ipv4", top_n=2)
+        cfg = make_config(ip_version="ipv4", top_n=2, mode="tcping")
         scanner = self.scanner(cfg)
         cmd = scanner._build_command(cfg["scan"], "ip.txt")
         self.assertEqual(cmd[cmd.index("-dn") + 1], "2")
         self.assertNotIn("-cfcolo", cmd)
         self.assertNotIn("-httping", cmd)
 
-    def test_legacy_cfcolo_switches_to_httping(self):
-        cfg = make_config(ip_version="ipv4", cfst_args=["-n", "10", "-cfcolo", "HKG"])
+    def test_command_uses_settings(self):
+        cfg = make_config(
+            ip_version="ipv4",
+            top_n=2,
+            mode="httping",
+            port=8443,
+            latency_threads=40,
+            latency_tests=2,
+            max_latency_ms=250,
+            max_loss_rate=0.05,
+            min_speed_mbs=2,
+            download_seconds=5,
+        )
         scanner = self.scanner(cfg)
         cmd = scanner._build_command(cfg["scan"], "ip.txt")
         self.assertIn("-httping", cmd)
-        self.assertEqual(cmd[cmd.index("-cfcolo") + 1], "HKG")
+        self.assertEqual(cmd[cmd.index("-tp") + 1], "8443")
+        self.assertEqual(cmd[cmd.index("-n") + 1], "40")
+        self.assertEqual(cmd[cmd.index("-t") + 1], "2")
+        self.assertEqual(cmd[cmd.index("-tl") + 1], "250")
+        self.assertEqual(cmd[cmd.index("-tlr") + 1], "0.05")
+        self.assertEqual(cmd[cmd.index("-sl") + 1], "2")
+        self.assertEqual(cmd[cmd.index("-dt") + 1], "5")
+        self.assertEqual(cmd[cmd.index("-dn") + 1], "2")
+
+    def test_tcping_omits_httping(self):
+        cfg = make_config(ip_version="ipv4", mode="tcping", min_speed_mbs=None)
+        scanner = self.scanner(cfg)
+        cmd = scanner._build_command(cfg["scan"], "ip.txt")
+        self.assertNotIn("-httping", cmd)
+        self.assertNotIn("-sl", cmd)
 
     def test_single_pass_single_best_list(self):
         cfg = make_config(ip_version="ipv4", top_n=2)
@@ -225,7 +250,7 @@ class ScannerTests(unittest.TestCase):
         self.assertIn("没有解析到", summary["versions"]["ipv4"]["error"])
 
     def test_zero_speed_falls_back_to_latency_with_warning(self):
-        cfg = make_config(ip_version="ipv4", top_n=3)
+        cfg = make_config(ip_version="ipv4", top_n=3, min_speed_mbs=None)
         with mock.patch.dict(os.environ, {"FAKE_CFST_ZERO_SPEED": "1"}):
             summary = self.scanner(cfg).run("manual")
         info = summary["versions"]["ipv4"]

@@ -251,24 +251,45 @@
     </div>
     <div class="panel-body">
       <div class="settings-row">
-        <label>保留数量
-          <select id="region-count" onchange="onRegionCountChange(this.value)">
-            <option value="10">10 个</option>
-            <option value="20">20 个</option>
-            <option value="30">30 个</option>
-          </select>
-        </label>
-        <span class="hint">每轮扫描后保留的 IP 数量；同时作为下载测速数量</span>
-      </div>
-      <div class="settings-row">
         <label>IP 协议
-          <select id="ip-version" onchange="onIpVersionChange()">
+          <select id="ip-version" onchange="onFieldChange()">
             <option value="ipv4">IPv4（默认）</option>
             <option value="both">IPv4 + IPv6</option>
             <option value="ipv6">仅 IPv6</option>
           </select>
         </label>
-        <span class="hint">IPv6 默认关闭；同时测会增加约一倍耗时，需要 NAS 有原生 IPv6</span>
+        <label>延迟模式
+          <select id="scan-mode" onchange="onFieldChange()">
+            <option value="httping">HTTPing（默认，能获取地区）</option>
+            <option value="tcping">TCPing（更快，但无地区）</option>
+          </select>
+        </label>
+        <label>端口 <input type="number" id="scan-port" min="1" max="65535" value="443" oninput="onFieldChange()"></label>
+      </div>
+      <div class="settings-row">
+        <label>延迟上限 <input type="number" id="max-latency" min="1" max="9999" value="300" oninput="onFieldChange()"> ms</label>
+        <label>丢包上限 <input type="number" id="max-loss" min="0" max="100" step="1" value="10" oninput="onFieldChange()"> %</label>
+        <label>延迟线程 <input type="number" id="latency-threads" min="1" max="1000" value="50" oninput="onFieldChange()"></label>
+        <label>延迟次数 <input type="number" id="latency-tests" min="1" max="20" value="3" oninput="onFieldChange()"></label>
+      </div>
+      <div class="settings-row">
+        <label>测速地址 <input type="text" id="scan-url" style="width:300px" placeholder="https://cf.xiu2.xyz/url" oninput="onFieldChange()"></label>
+        <span class="hint">HTTPing 需要可用地址；显示「地区」列也依赖它</span>
+      </div>
+      <div class="settings-row">
+        <label>最低速度 <input type="number" id="min-speed" min="0" max="10000" step="0.1" value="0.5" oninput="onFieldChange()"> MB/s</label>
+        <label>下载时长 <input type="number" id="download-seconds" min="1" max="120" value="8" oninput="onFieldChange()"> 秒</label>
+        <span class="hint">低于最低速度的 IP 不进入最终列表；0 表示不筛选</span>
+      </div>
+      <div class="settings-row">
+        <label>保留数量
+          <select id="top-n" onchange="onFieldChange()">
+            <option value="10">10 个</option>
+            <option value="20">20 个</option>
+            <option value="30">30 个</option>
+          </select>
+        </label>
+        <span class="hint">最终保留的 IP 数量，同时作为下载测速数量</span>
       </div>
       <div class="settings-row">
         <label><input type="checkbox" id="schedule-enabled" onchange="onScheduleChange()"> 启用定时扫描</label>
@@ -443,6 +464,15 @@ function applySettingsData(data, force = false) {
     state.draft = {
       top_n: Number(data.top_n || 10),
       ip_version: data.ip_version || 'ipv4',
+      mode: data.mode || 'httping',
+      port: Number(data.port || 443),
+      url: data.url || '',
+      latency_threads: Number(data.latency_threads || 50),
+      latency_tests: Number(data.latency_tests || 3),
+      max_latency_ms: data.max_latency_ms === null || data.max_latency_ms === undefined ? '' : Number(data.max_latency_ms),
+      max_loss_rate: data.max_loss_rate === null || data.max_loss_rate === undefined ? '' : Number(data.max_loss_rate),
+      download_seconds: Number(data.download_seconds || 8),
+      min_speed_mbs: data.min_speed_mbs === null || data.min_speed_mbs === undefined ? '' : Number(data.min_speed_mbs),
       schedule_enabled: Boolean(data.schedule_enabled),
       schedule_mode: data.schedule_mode || 'daily',
       schedule_times: [...(data.schedule_times || [])],
@@ -451,6 +481,10 @@ function applySettingsData(data, force = false) {
     state.settingsDirty = false;
   }
   renderSettings();
+}
+
+function fmtNumber(value) {
+  return value === '' || value === null || value === undefined ? '' : String(value);
 }
 
 function renderSettings() {
@@ -463,7 +497,7 @@ function renderSettings() {
   const scanning = !!(state.status && state.status.status === 'scanning');
 
   const count = Number(draft.top_n || 10);
-  const select = document.getElementById('region-count');
+  const select = document.getElementById('top-n');
   if (![...select.options].some(option => Number(option.value) === count)) {
     const option = document.createElement('option');
     option.value = String(count);
@@ -473,12 +507,26 @@ function renderSettings() {
   select.value = String(count);
   select.disabled = scanning;
 
-  const ipVersion = document.getElementById('ip-version');
-  ipVersion.value = draft.ip_version || 'ipv4';
-  ipVersion.disabled = scanning;
+  const setValue = (id, value) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (document.activeElement !== el) el.value = value;
+    el.disabled = scanning;
+  };
+  setValue('ip-version', draft.ip_version || 'ipv4');
+  setValue('scan-mode', draft.mode || 'httping');
+  setValue('scan-port', fmtNumber(draft.port || 443));
+  setValue('max-latency', fmtNumber(draft.max_latency_ms ?? 300));
+  setValue('max-loss', draft.max_loss_rate === '' ? '' : String(Math.round(Number(draft.max_loss_rate) * 100)));
+  setValue('scan-url', draft.url || '');
+  setValue('download-seconds', fmtNumber(draft.download_seconds || 8));
+  setValue('min-speed', fmtNumber(draft.min_speed_mbs ?? 0.5));
+  setValue('latency-threads', fmtNumber(draft.latency_threads || 50));
+  setValue('latency-tests', fmtNumber(draft.latency_tests || 3));
 
+  const modeLabel = draft.mode === 'tcping' ? 'TCPing' : 'HTTPing';
   document.getElementById('settings-summary').textContent =
-    `保留 ${count} 个` + (state.settingsDirty ? ' · 未保存' : '');
+    `${modeLabel} · 保留 ${count} 个` + (state.settingsDirty ? ' · 未保存' : '');
 
   const scheduleEnabled = !!draft.schedule_enabled;
   const scheduleMode = draft.schedule_mode || 'daily';
@@ -530,18 +578,31 @@ function onScheduleModeChange() {
   renderSettings();
 }
 
-function onRegionCountChange(value) {
-  if (!state.draft) return;
-  state.draft.top_n = Number(value);
-  state.settingsDirty = true;
-  renderSettings();
+function numberOrBlank(id) {
+  const raw = document.getElementById(id).value.trim();
+  if (raw === '') return '';
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : '';
 }
 
-function onIpVersionChange() {
+function onFieldChange() {
   if (!state.draft) return;
+  if (state.status && state.status.status === 'scanning') return;
+  state.draft.top_n = Number(document.getElementById('top-n').value || 10);
   state.draft.ip_version = document.getElementById('ip-version').value;
+  state.draft.mode = document.getElementById('scan-mode').value;
+  state.draft.port = Number(document.getElementById('scan-port').value || 443);
+  state.draft.max_latency_ms = numberOrBlank('max-latency');
+  const lossPct = numberOrBlank('max-loss');
+  state.draft.max_loss_rate = lossPct === '' ? '' : Number(lossPct) / 100;
+  state.draft.url = document.getElementById('scan-url').value.trim();
+  state.draft.download_seconds = Number(document.getElementById('download-seconds').value || 8);
+  state.draft.min_speed_mbs = numberOrBlank('min-speed');
+  state.draft.latency_threads = Number(document.getElementById('latency-threads').value || 50);
+  state.draft.latency_tests = Number(document.getElementById('latency-tests').value || 3);
   state.settingsDirty = true;
-  renderSettings();
+  document.getElementById('settings-summary').textContent =
+    `${state.draft.mode === 'tcping' ? 'TCPing' : 'HTTPing'} · 保留 ${state.draft.top_n} 个 · 未保存`;
 }
 
 async function saveSettings(startScan = true) {
@@ -552,6 +613,11 @@ async function saveSettings(startScan = true) {
   }
 
   syncScheduleDraft();
+  const d = state.draft;
+  if (d.mode === 'httping' && !d.url) {
+    toast('HTTPing 模式需要填写测速地址');
+    return;
+  }
   const scheduleEnabled = document.getElementById('schedule-enabled').checked;
   const scheduleMode = document.getElementById('schedule-mode').value;
   const times = state.draft.schedule_times || [];
@@ -578,8 +644,17 @@ async function saveSettings(startScan = true) {
   saveOnlyButton.disabled = true;
   try {
     const result = await postWithToken('/api/settings', {
-      top_n: state.draft.top_n,
-      ip_version: state.draft.ip_version,
+      top_n: d.top_n,
+      ip_version: d.ip_version,
+      mode: d.mode,
+      port: d.port,
+      url: d.url,
+      latency_threads: d.latency_threads,
+      latency_tests: d.latency_tests,
+      max_latency_ms: d.max_latency_ms === '' ? null : d.max_latency_ms,
+      max_loss_rate: d.max_loss_rate === '' ? null : d.max_loss_rate,
+      download_seconds: d.download_seconds,
+      min_speed_mbs: d.min_speed_mbs === '' ? null : d.min_speed_mbs,
       schedule_enabled: scheduleEnabled,
       schedule_mode: scheduleMode,
       schedule_times: times,

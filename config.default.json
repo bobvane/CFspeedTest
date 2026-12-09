@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "schedule": {
     "enabled": true,
     "mode": "daily",
@@ -12,21 +12,18 @@
   },
   "scan": {
     "ip_version": "ipv4",
+    "mode": "httping",
+    "port": 443,
     "top_n": 10,
     "url": "https://cf.xiu2.xyz/url",
     "candidate_file": "",
     "timeout_minutes": 90,
-    "cfst_args": [
-      "-n", "100",
-      "-t", "4",
-      "-dt", "8",
-      "-tl", "300",
-      "-tlr", "0.1",
-      "-p", "10"
-    ],
-    "min_speed_mbs": 0,
-    "max_latency_ms": null,
-    "max_loss_rate": null
+    "latency_threads": 50,
+    "latency_tests": 3,
+    "max_latency_ms": 300,
+    "max_loss_rate": 0.1,
+    "download_seconds": 8,
+    "min_speed_mbs": 0.5
   },
   "storage": {
     "retain_days": 30,

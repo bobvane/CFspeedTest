@@ -55,7 +55,7 @@ GitHub 上围绕 Cloudflare 优选已经形成了一整条生态。本项目在�
 - **停止测速**：运行中可点击停止，终止 CFST 并清理本轮临时目录；
 - **立即测速**：网页按钮或 `POST /api/scan` 触发，任务串行执行；
 - **IPv4 / IPv6 / 双栈**：通过配置切换；
-- **地区选择**：Web 上可选全部地区，或按国家/地区多选；指定地区时每个地区各保留 10/20/30 个 IP；
+- **入口 IP 优选**：单轮扫描 Cloudflare 入口 IP，按速度保留 10/20/30 个；
 - **结果持久化**：`data/latest/` 保存最新结果，`data/history/` 保留历史轮次；
 - **历史清理**：历史记录支持单条删除和全部清空，会同步删除 `history/` 下的目录；
 - **轻量 Web 控制台**：状态、倒计时、最新 Top IP、历史记录、运行日志、下载链接；
@@ -246,7 +246,7 @@ tag 推送后，`docker` 工作流会：
 - `vX.Y.Z-rc.1`：预发布，GitHub Release 会自动标记为 pre-release；
 - 日常 `main` 提交：只更新 `latest`、`sha-<commit>`。
 
-当前版本：`v0.1.6`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
+当前版本：`v0.1.7`。历史版本和对应镜像标签都会保留在 Releases / Packages 中。
 
 ### 5.6 上游 CFST 版本自动检查
 
@@ -301,51 +301,49 @@ Web 页面可以直接修改这些定时设置，修改后不需要手动编辑�
 ```json
 "scan": {
   "ip_version": "ipv4",
-  "region_mode": "all",
-  "regions": [],
-  "per_region_top_n": 10,
+  "mode": "httping",
+  "port": 443,
   "top_n": 10,
   "url": "https://cf.xiu2.xyz/url",
-  "cfcolo": "",
   "candidate_file": "",
   "timeout_minutes": 90,
-  "cfst_args": ["-n", "100", "-t", "4", "-dn", "10", "-dt", "8",
-                "-tl", "300", "-tlr", "0.1", "-p", "10"],
-  "min_speed_mbs": 0,
-  "max_latency_ms": null,
-  "max_loss_rate": null
+  "latency_threads": 50,
+  "latency_tests": 3,
+  "max_latency_ms": 300,
+  "max_loss_rate": 0.1,
+  "download_seconds": 8,
+  "min_speed_mbs": 0.5
 }
 ```
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `ip_version` | `ipv4` | `ipv4` / `ipv6` / `both`；`both` 会顺序跑两轮 |
-| `region_mode` | `all` | `all`：不限制地区，总共保留 `top_n` 个；`selected`：每个选中的国家/地区各保留 `per_region_top_n` 个 |
-| `regions` | `[]` | `selected` 模式下选择的国家/地区组 ID，例如 `["hongkong", "japan"]`；Web 页面会维护这个字段 |
-| `per_region_top_n` | `10` | `selected` 模式下每个地区保留的 IP 数（1~50，Web 提供 10/20/30） |
-| `top_n` | `10` | `all` 模式最终保留的 IP 数量（1~50） |
-| `url` | `https://cf.xiu2.xyz/url` | CFST 的 `-url`。**建议换成自建地址**，见第 9 节 |
-| `cfcolo` | 空 | 高级自定义：只保留指定 Cloudflare 边缘地区，例如 `HKG,NRT,SIN`；设置后自动使用 HTTPing。Web 页面使用 `region_mode/regions`，不需要手填这个字段 |
+| `mode` | `httping` | `httping`：HTTP 延迟测速，能获取地区码，需要可用测速地址；`tcping`：TCP 握手测速，更快但没有地区码 |
+| `port` | `443` | 延迟/下载测速端口（CFST `-tp`） |
+| `top_n` | `10` | 保留的 IP 数量（1~50），同时作为下载测速数量 `-dn` |
+| `url` | `https://cf.xiu2.xyz/url` | 测速地址（CFST `-url`），HTTPing 必填。**建议换成自建地址**，见第 9 节 |
 | `candidate_file` | 空 | 自定义 IP 段文件；为空时用镜像内置的 `ip.txt` / `ipv6.txt`。相对路径以 `data/` 为基准，会自动筛出 IPv4 或 IPv6 行 |
-| `timeout_minutes` | `90` | 单轮超时，超时会终止 CFST；`selected` 模式下每个地区各有一轮 |
-| `cfst_args` | 见上 | 原样传给 CFST，常用参数见 [CFST 文档](https://github.com/XIU2/CloudflareSpeedTest#-%E8%BF%9B%E9%98%B6%E4%BD%BF%E7%94%A8) |
-| `min_speed_mbs` | `0` | 二次过滤：低于该速度的 IP 不进入最终列表（0 表示不额外过滤） |
-| `max_latency_ms` | `null` | 二次过滤：平均延迟上限 |
-| `max_loss_rate` | `null` | 二次过滤：丢包率上限，0~1 |
+| `timeout_minutes` | `90` | 单轮超时，超时会终止 CFST |
+| `latency_threads` | `50` | 延迟测速线程数（CFST `-n`，1~1000） |
+| `latency_tests` | `3` | 每个 IP 的延迟测速次数（CFST `-t`，1~20） |
+| `max_latency_ms` | `300` | 平均延迟上限（CFST `-tl`）；`null` 表示不限 |
+| `max_loss_rate` | `0.1` | 丢包率上限（CFST `-tlr`，0~1）；`null` 表示不限 |
+| `download_seconds` | `8` | 单个 IP 下载测速最长时间（CFST `-dt`，1~120 秒） |
+| `min_speed_mbs` | `0.5` | 最低下载速度（CFST `-sl`）；低于该值的 IP 不进入最终列表，`0`/`null` 表示不筛选 |
 
-`cfst_args` 默认值解释：
+这些参数都可以在 Web「设置」里修改，保存后写回 `data/config.json`。项目会根据配置自动生成 CFST 命令：
 
-- `-n 100`：100 个延迟测速线程，NAS 上较稳妥；
-- `-t 4`：每个 IP 测 4 次延迟；
-- `-dn 10`：对延迟最低的 10 个候选做下载测速；
-- `-dt 8`：单个 IP 最多测 8 秒下载；
-- `-tl 300`：平均延迟超过 300ms 的不要；
-- `-tlr 0.1`：丢包率超过 10% 的不要；
-- `-p 10`：日志里打印前 10 行，最终结果仍以 CSV 为准。
+```text
+cfst -httping -n 50 -t 3 -dn <top_n> -dt 8 -tp 443 -tl 300 -tlr 0.1 -sl 0.5 -f ip.txt -o result.csv -url <测速地址>
+```
 
-默认**不设置** `-sl`（下载速度下限）：这样 CFST 只会对延迟最低的 `-dn` 个候选做下载测速，单轮耗时有上界。若设置 `-sl 1`，当测速地址异常、所有候选都低于 1 MB/s 时，CFST 会继续测更多候选，可能把一轮拖到很久；需要这个过滤时请同时保留 `-tl` 并关注 `timeout_minutes`。
+说明：
 
-> `selected` 模式下，应用会为每个地区自动使用 `-dn = per_region_top_n`，覆盖 `cfst_args` 里的 `-dn`，保证每个地区都有对应数量的下载测速候选。
+- **HTTPing 与 TCPing 的区别**：HTTPing 发完整的 HTTP 请求，能拿到 `cf-ray` 地区码，也更接近真实访问体验，但更慢、更像网络扫描；TCPing 只做 TCP 握手，速度快但拿不到地区，也发现不了 HTTP 层故障。
+- **HTTPing 依赖测速地址**：地址失效时整轮会失败或结果为 0，建议自建。
+- **最低下载速度**：设为 0.5 可以过滤掉 0.1 MB/s 这类几乎没有使用价值的 IP；设得过高（例如 10 MB/s）而测速地址带宽不足时，可能出现全部不达标。
+- HTTPing 建议保持 `latency_threads` 在 30~50，降低被运营商或 Cloudflare 临时限制的概率。
 
 ### 6.3 存储
 
@@ -463,7 +461,7 @@ data/
 
 - 顶部显示运行状态、下次定时时间、上次结果；
 - 「立即测速」把任务加入串行队列；「停止测速」终止当前扫描；
-- 「设置」里可以选全部/指定地区、保留 10/20/30 个、IPv4/IPv6，以及定时扫描；
+- 「设置」里可以选择 IP 协议、延迟模式（HTTPing/TCPing）、端口、延迟上限、丢包上限、测速地址、最低速度、下载时长、延迟线程/次数、保留 10/20/30 个，以及定时扫描；
 - 页面末尾有「运行日志」面板，点击「显示日志」后展开并滚动到日志，实时显示 CFST 输出；
 - 每轮 IPv4/IPv6 分开展示，多地区时按地区分组，支持复制/下载；
 - 历史表保留最近 30 轮，每条记录可单独删除，标题右侧可全部删除。
@@ -531,67 +529,23 @@ CFST 默认地址是 `https://cf.xiu2.xyz/url`，作者也说明**不保证长�
 
 > 同一运营商不同省份、不同小区、甚至不同时段的出口路由都可能不同，所以「别人测出来的神 IP」不一定适合你。每天在本机实测才是这个项目的核心价值。
 
-### 10.1 按国家/地区筛选与每地区数量
+### 10.1 本项目只扫描入口 IP
 
-Web 页面顶部有「设置」区域：
-
-- **全部地区**：不限制 Cloudflare 边缘地区，只保留总数 N 个 IP；
-- **指定地区**：勾选一个或多个国家/地区，每个选中的地区单独扫描一轮，各保留 N 个 IP；
-- **每个地区保留**：可选 10 / 20 / 30 个。
-
-例如选择香港、日本、新加坡，N=10：
+本项目只做一件事：
 
 ```text
-香港 HKG      扫描一轮 → 保留 10 个
-日本 NRT/KIX  扫描一轮 → 保留 10 个
-新加坡 SIN    扫描一轮 → 保留 10 个
-最终展示 30 个
+你家宽带 → Cloudflare 边缘入口 IP
 ```
 
-结果区会按地区分组显示，每组有独立的表格、下载链接和复制按钮，同时也会生成：
+Web 设置里只有「保留数量」：选 10/20/30，应用会把 `top_n` 和 `-dn` 都设成这个数字，扫一轮后按速度排序保留 N 个。
 
-- `best-ipv4-hongkong.txt`
-- `best-ipv4-japan.txt`
-- `best-ipv4-singapore.txt`
-- 合并后的 `best-ipv4.txt` / `best.txt`
+结果表中的「地区」（如 HKG、SEA）是 **Cloudflare 边缘机房**，不是 IP 注册地，也不是节点出口。它仅作信息展示，不做过滤，也不改变节点地区。
 
-注意：`selected` 模式下耗时约等于「地区数量 × 单轮测速时间」。以单轮约 4 分钟估算：
+如果你想改变节点出口地区（例如让节点变成日本），那属于 `PROXYIP` / 链式代理的职责，由 edgetunnel 这类项目处理，不属于本项目的扫描范围。
 
-| 地区数 | 每地区 10 个 | 每地区 30 个 |
-| --- | --- | --- |
-| 2 个 | 约 8~10 分钟 | 约 12~16 分钟 |
-| 3 个 | 约 12~15 分钟 | 约 20~25 分钟 |
-| 5 个 | 约 20~25 分钟 | 约 35~45 分钟 |
+> v0.1.5 及更早版本提供过「按国家/地区多选 + 每地区 Top N」。v0.1.6 起移除该功能：入口选地区容易误导，且运营商没有对应边缘路由时结果必然为 0，还会成倍增加耗时。旧配置中的 `region_mode` / `regions` / `per_region_top_n` / `cfcolo` 会在加载时自动清理。
 
-地区码是 **Cloudflare 边缘机房**（IATA），不是 IP 注册地。你看到 HKG，说明当前网络访问这些 IP 时被调度到了香港边缘，这是正常结果。`selected` 模式下每个国家/地区会映射到一组常见 Cloudflare colo，例如：
-
-| 地区 | 代码 | 地区 | 代码 |
-| --- | --- | --- | --- |
-| 香港 | `HKG` | 台湾 | `TPE`, `KHH` |
-| 日本 | `NRT`, `KIX` | 韩国 | `ICN` |
-| 新加坡 | `SIN` | 美国 | `LAX`, `SJC`, `SEA`, `SFO` 等 |
-| 英国 | `LHR`, `MAN` | 德国 | `FRA`, `DUS` |
-| 法国 | `CDG`, `MRS` | 荷兰 | `AMS` |
-
-注意事项：
-
-- 地区过滤是**限制候选**，不是保证更快；HKG 对中国移动通常延迟较低，但带宽不一定最高，建议 2~3 个地区实测对比。
-- `selected` 模式使用 HTTPing，更接近网络扫描；建议把 `cfst_args` 里的 `-n` 降到 `30~50`，不要缩短定时周期。
-- `selected` 模式会为每个地区自动设置 `-dn = per_region_top_n`，覆盖 `cfst_args` 里的 `-dn`。
-- 如果你的地区不在预设列表里，仍可在 `data/config.json` 里使用高级字段 `cfcolo` 手动指定 IATA 代码；Web 保存地区设置时会清空 `cfcolo`，避免和界面配置冲突。
-
-### 10.2 高级：直接配置 cfcolo
-
-如果不想用 Web 的国家/地区分组，也可以直接写：
-
-```json
-"scan": {
-  "cfcolo": "HKG,NRT,SIN",
-  ...
-}
-```
-
-设置后项目会自动加上 `-httping` 和 `-cfcolo HKG,NRT,SIN`，只保留匹配的边缘 IP。这个模式是单轮扫描，不会按地区分组，也不会做到每个地区 N 个；需要分组数量时请使用 Web 的「指定地区」。
+如果确实需要只看某个边缘，仍可在 `data/config.json` 的 `cfst_args` 里手动写 `-cfcolo HKG`（必须同时有 `-httping`）；这是高级用法，Web 不提供。
 
 ---
 

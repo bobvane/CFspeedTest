@@ -28,11 +28,16 @@ class ConfigTests(unittest.TestCase):
                     "scan": {
                         "ip_version": "v6",
                         "cfst_args": "-n 10 -t 2",
-                        "cfcolo": "HKG",
                         "region_mode": "selected",
                         "regions": ["hongkong"],
                         "per_region_top_n": 20,
-                        "top_n": 20,
+                        "top_n": 30,
+                        "mode": "tcping",
+                        "port": 8443,
+                        "latency_threads": 30,
+                        "latency_tests": 2,
+                        "download_seconds": 5,
+                        "min_speed_mbs": "1.5",
                     },
                     "web": {"port": "70000"},
                 },
@@ -42,8 +47,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg["schedule"]["mode"], "interval")
         self.assertEqual(cfg["schedule"]["interval_hours"], 12)
         self.assertEqual(cfg["scan"]["ip_version"], "ipv4")
-        self.assertEqual(cfg["scan"]["cfst_args"], ["-n", "10", "-t", "2"])
-        self.assertEqual(cfg["scan"]["top_n"], 20)
+        self.assertEqual(cfg["scan"]["top_n"], 30)
+        self.assertEqual(cfg["scan"]["mode"], "tcping")
+        self.assertEqual(cfg["scan"]["port"], 8443)
+        self.assertEqual(cfg["scan"]["latency_threads"], 30)
+        self.assertEqual(cfg["scan"]["latency_tests"], 2)
+        self.assertEqual(cfg["scan"]["download_seconds"], 5)
+        self.assertEqual(cfg["scan"]["min_speed_mbs"], 1.5)
+        self.assertNotIn("cfst_args", cfg["scan"])
         # v0.1.6 起移除地区相关字段，避免隐藏过滤继续生效。
         self.assertNotIn("cfcolo", cfg["scan"])
         self.assertNotIn("region_mode", cfg["scan"])
@@ -59,7 +70,7 @@ class ConfigTests(unittest.TestCase):
                 encoding="utf-8",
             )
             cfg = load_config(data_dir, ROOT / "config.default.json")
-        self.assertEqual(cfg["version"], 2)
+        self.assertEqual(cfg["version"], DEFAULTS["version"])
         self.assertFalse(cfg["schedule"]["run_on_start"])
 
     def test_invalid_numbers_fall_back(self):
