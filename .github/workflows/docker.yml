@@ -22,8 +22,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
-      tags: ${{ steps.meta.outputs.tags }}
       version: ${{ steps.meta.outputs.version }}
+      dockerhub_ready: ${{ steps.dockerhub.outputs.ready }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -138,8 +138,8 @@ jobs:
         with:
           images: ${{ steps.image.outputs.name }}
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v') }}
-            type=raw,value=stable,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) }}
+            type=raw,value=stable,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -236,10 +236,59 @@ jobs:
 
       - name: Prepare release assets
         env:
-          IMAGE_TAGS: ${{ needs.build.outputs.tags }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DOCKERHUB_READY: ${{ needs.build.outputs.dockerhub_ready }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          VERSION="${VERSION:-${REF_NAME#v}}"
+          short_sha="${SHORT_SHA:0:7}"
+          base="${REF_NAME#v}"
+          core="${base%%-*}"
+          IFS=. read -r major minor patch <<< "$core"
+          minor_tag="${major}.${minor}"
+          ghcr="ghcr.io/${GITHUB_REPOSITORY,,}"
+
           mkdir -p release
-          printf '%s\n' "${IMAGE_TAGS}" > release/image-tags.txt
+          tags_file=release/image-tags.txt
+          : > "$tags_file"
+          echo "${ghcr}:${REF_NAME}" >> "$tags_file"
+          echo "${ghcr}:${VERSION}" >> "$tags_file"
+          echo "${ghcr}:${minor_tag}" >> "$tags_file"
+          echo "${ghcr}:sha-${short_sha}" >> "$tags_file"
+          if [[ "$REF_NAME" != *-* ]]; then
+            echo "${ghcr}:latest" >> "$tags_file"
+            echo "${ghcr}:stable" >> "$tags_file"
+          fi
+
+          {
+            echo "## Docker 镜像"
+            echo ""
+            echo '```bash'
+            echo "docker pull ${ghcr}:${REF_NAME}"
+            echo "docker pull ${ghcr}:${VERSION}"
+            echo '```'
+            echo ""
+            if [ "${DOCKERHUB_READY}" = "true" ]; then
+              echo "Docker Hub："
+              echo ""
+              echo '```bash'
+              echo "docker pull <DOCKERHUB_USERNAME>/cfspeedtest:${REF_NAME}"
+              echo '```'
+            else
+              echo "> Docker Hub 本次未同步（未配置 Secrets，或仓库/Token 未就绪）。修复后可重新运行本 tag 的 workflow。"
+            fi
+            echo ""
+            echo "本次构建的镜像标签："
+            echo ""
+            echo '```'
+            cat "$tags_file"
+            echo '```'
+            echo ""
+            echo "附件包含 Compose 文件、默认配置、CHANGELOG、LICENSE 和镜像标签列表。"
+          } > release/release-body.md
+
           cp docker-compose.yml docker-compose.build.yml config.default.json \
              README.md CHANGELOG.md LICENSE release/
 
@@ -249,27 +298,7 @@ jobs:
           name: ${{ github.ref_name }}
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-          body: |
-            ## Docker 镜像
-
-            ```bash
-            docker pull ghcr.io/bobvane/cfspeedtest:${{ github.ref_name }}
-            docker pull ghcr.io/bobvane/cfspeedtest:${{ needs.build.outputs.version }}
-            ```
-
-            Docker Hub（配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 后可用）：
-
-            ```bash
-            docker pull <DOCKERHUB_USERNAME>/cfspeedtest:${{ github.ref_name }}
-            ```
-
-            本次构建的完整标签：
-
-            ```
-            ${{ needs.build.outputs.tags }}
-            ```
-
-            附件包含 Compose 文件、默认配置、CHANGELOG、LICENSE 和镜像标签列表。
+          body_path: release/release-body.md
           files: |
             release/image-tags.txt
             release/docker-compose.yml
