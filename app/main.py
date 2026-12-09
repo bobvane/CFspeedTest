@@ -20,7 +20,6 @@ from . import __version__
 from .config import TIME_RE, load_config
 from .dnsupdate import update_dns
 from .notify import send as send_notify
-from .regions import GROUP_BY_ID, public_region_groups
 from .scanner import Scanner
 from .storage import (
     clear_history as clear_history_files,
@@ -66,7 +65,6 @@ class Service:
             "trigger": None,
             "started_at": None,
             "current_version": None,
-            "current_region": None,
             "next_run": None,
             "last_error": None,
             "last_duration": None,
@@ -176,7 +174,7 @@ class Service:
         with self.state_lock:
             if self._cancel_queued:
                 self._cancel_queued = False
-                self.state.update(status="idle", current_version=None, current_region=None)
+                self.state.update(status="idle", current_version=None)
                 log.info("排队中的测速任务已被用户取消")
                 return
             self.state.update(
@@ -185,7 +183,6 @@ class Service:
                 trigger=trigger,
                 started_at=started.isoformat(timespec="seconds"),
                 current_version=None,
-                current_region=None,
                 last_error=None,
             )
             self.log_lines.clear()
@@ -197,9 +194,6 @@ class Service:
                     self.state["run_id"] = event.get("run_id")
                 elif kind == "version_start":
                     self.state["current_version"] = event.get("version")
-                elif kind == "group_start":
-                    self.state["current_version"] = event.get("version")
-                    self.state["current_region"] = event.get("name") or event.get("group")
                 elif kind == "log":
                     line = (event.get("line") or "").strip()
                     if line:
@@ -217,7 +211,6 @@ class Service:
                 self.state.update(
                     status="idle",
                     current_version=None,
-                    current_region=None,
                     last_error=None,
                 )
             log.info("测速已被用户停止，已清理本轮临时目录：%s", summary["run_id"])
@@ -365,10 +358,7 @@ class Service:
             status["schedule_times"] = list(self.cfg["schedule"]["times"])
             status["interval_hours"] = self.cfg["schedule"].get("interval_hours", 6)
             status["ip_version"] = self.cfg["scan"]["ip_version"]
-            status["cfcolo"] = self.cfg["scan"].get("cfcolo") or ""
-            status["region_mode"] = self.cfg["scan"].get("region_mode", "all")
-            status["regions"] = list(self.cfg["scan"].get("regions") or [])
-            status["per_region_top_n"] = self.cfg["scan"].get("per_region_top_n", 10)
+            status["top_n"] = self.cfg["scan"].get("top_n", 10)
             status["web_token_required"] = bool(self.cfg["web"]["token"])
         return status
 
@@ -377,13 +367,8 @@ class Service:
             scan = self.cfg["scan"]
             schedule = self.cfg["schedule"]
             return {
-                "region_mode": scan.get("region_mode", "all"),
-                "regions": list(scan.get("regions") or []),
-                "per_region_top_n": scan.get("per_region_top_n", 10),
                 "top_n": scan.get("top_n", 10),
                 "ip_version": scan.get("ip_version", "ipv4"),
-                "cfcolo": scan.get("cfcolo") or "",
-                "region_groups": public_region_groups(),
                 "schedule_enabled": bool(schedule.get("enabled", True)),
                 "schedule_mode": schedule.get("mode", "daily"),
                 "schedule_times": list(schedule.get("times") or []),
@@ -397,31 +382,16 @@ class Service:
             if self._active or self.state.get("status") == "scanning":
                 return False, "测速任务运行中，请等待完成后再保存设置"
 
-        mode = str(payload.get("region_mode") or "all").lower()
-        if mode not in ("all", "selected"):
-            return False, "region_mode 只支持 all / selected"
-
-        raw_regions = payload.get("regions", [])
-        if not isinstance(raw_regions, list):
-            return False, "regions 必须是数组"
-        regions: list[str] = []
-        for item in raw_regions:
-            group_id = str(item).strip()
-            if group_id in GROUP_BY_ID and group_id not in regions:
-                regions.append(group_id)
-        if mode == "selected" and not regions:
-            return False, "指定地区模式至少需要选择一个地区"
-
         ip_version = str(payload.get("ip_version", self.cfg["scan"].get("ip_version", "ipv4"))).lower()
         if ip_version not in ("ipv4", "ipv6", "both"):
             return False, "ip_version 只支持 ipv4 / ipv6 / both"
 
         try:
-            count = int(payload.get("per_region_top_n", 10))
+            count = int(payload.get("top_n", 10))
         except (TypeError, ValueError):
-            return False, "每个地区保留数量必须是整数"
+            return False, "保留数量必须是整数"
         if not 1 <= count <= 50:
-            return False, "每个地区保留数量必须在 1~50 之间"
+            return False, "保留数量必须在 1~50 之间"
 
         schedule = self.cfg["schedule"]
         raw_enabled = payload.get("schedule_enabled", schedule.get("enabled", True))
@@ -461,15 +431,9 @@ class Service:
         )
 
         new_cfg = copy.deepcopy(self.cfg)
-        new_cfg["scan"]["region_mode"] = mode
-        new_cfg["scan"]["regions"] = regions
-        new_cfg["scan"]["per_region_top_n"] = count
+        for legacy_key in ("region_mode", "regions", "per_region_top_n", "cfcolo"):
+            new_cfg["scan"].pop(legacy_key, None)
         new_cfg["scan"]["ip_version"] = ip_version
-        # Web 设置以 region_mode/regions 为准，清掉手动 cfcolo，避免"全部地区"
-        # 仍然被旧的 -cfcolo 过滤。高级用户仍可直接编辑配置文件使用 cfcolo。
-        new_cfg["scan"]["cfcolo"] = ""
-        # 全部地区模式使用 top_n；指定地区模式每个地区使用 per_region_top_n。
-        # 这里同步成同一个数字，Web 上只有一个“保留数量”选择。
         new_cfg["scan"]["top_n"] = count
         new_cfg["schedule"]["enabled"] = schedule_enabled
         new_cfg["schedule"]["mode"] = schedule_mode
@@ -491,9 +455,8 @@ class Service:
                 self._interval_anchor = datetime.now(self.tz)
             self._schedule_wakeup.set()
         log.info(
-            "测速设置已更新：mode=%s regions=%s per_region_top_n=%d schedule=%s/%s",
-            mode,
-            ",".join(regions) or "-",
+            "测速设置已更新：ip_version=%s top_n=%d schedule=%s/%s",
+            ip_version,
             count,
             "enabled" if schedule_enabled else "disabled",
             schedule_mode,

@@ -55,8 +55,6 @@ class CfipHandler(BaseHTTPRequestHandler):
             self._send_json({"lines": service.get_log_lines()})
         elif path == "/api/settings":
             self._send_json(service.get_settings())
-        elif path.startswith("/flags/"):
-            self._serve_static(path[len("/flags/") :])
         elif path.startswith("/files/"):
             self._serve_latest_file(path[len("/files/") :], query)
         else:
@@ -176,17 +174,6 @@ class CfipHandler(BaseHTTPRequestHandler):
         return data
 
     # ------------------------------------------------------------- 响应工具
-
-    def _serve_static(self, name: str) -> None:
-        name = urllib.parse.unquote(name)
-        if not name or Path(name).name != name or not name.endswith(".png"):
-            self._send_json({"ok": False, "error": "invalid file name"}, HTTPStatus.BAD_REQUEST)
-            return
-        path = INDEX_HTML.parent / "flags" / name
-        if not path.is_file():
-            self._send_json({"ok": False, "error": "file not found"}, HTTPStatus.NOT_FOUND)
-            return
-        self._send_file(path, "image/png", cache_control="public, max-age=86400")
 
     def _serve_latest_file(self, name: str, query: dict[str, list[str]]) -> None:
         name = urllib.parse.unquote(name)

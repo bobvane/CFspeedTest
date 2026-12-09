@@ -12,18 +12,13 @@
   },
   "scan": {
     "ip_version": "ipv4",
-    "region_mode": "all",
-    "regions": [],
-    "per_region_top_n": 10,
     "top_n": 10,
     "url": "https://cf.xiu2.xyz/url",
-    "cfcolo": "",
     "candidate_file": "",
     "timeout_minutes": 90,
     "cfst_args": [
       "-n", "100",
       "-t", "4",
-      "-dn", "10",
       "-dt", "8",
       "-tl", "300",
       "-tlr", "0.1",

@@ -113,52 +113,10 @@ def publish_latest(data_dir: Path, run_dir: Path, summary: dict[str, Any]) -> No
     combined_ips: list[str] = []
     seen_ips: set[str] = set()
 
-    def add_ips(rows: list[dict[str, Any]]) -> None:
-        for row in rows:
-            ip = row.get("ip")
-            if ip and ip not in seen_ips:
-                seen_ips.add(ip)
-                combined_ips.append(ip)
-
     for version in ("ipv4", "ipv6"):
         info = summary.get("versions", {}).get(version)
         if not info:
             continue
-
-        # 兼容旧版单组结构；新版 groups 里包含了每个地区的明细。
-        groups = info.get("groups") or [
-            {
-                "id": "all",
-                "name": "全部地区",
-                "best": info.get("best") or [],
-                "csv": info.get("csv"),
-                "log": info.get("log"),
-            }
-        ]
-        for group in groups:
-            group_id = group.get("id") or "all"
-            csv_rel = group.get("csv")
-            if csv_rel:
-                source = run_dir / csv_rel
-                if source.exists():
-                    name = f"result-{version}-{group_id}.csv"
-                    _copy_atomic(source, latest / name)
-                    published.add(name)
-            log_rel = group.get("log")
-            if log_rel:
-                source = run_dir / log_rel
-                if source.exists():
-                    name = f"cfst-{version}-{group_id}.log"
-                    _copy_atomic(source, latest / name)
-                    published.add(name)
-            best = group.get("best") or []
-            if best:
-                name = f"best-{version}-{group_id}.txt"
-                write_text_atomic(
-                    latest / name, "\n".join(row["ip"] for row in best) + "\n"
-                )
-                published.add(name)
-
         csv_rel = info.get("csv")
         if csv_rel:
             source = run_dir / csv_rel
@@ -179,7 +137,11 @@ def publish_latest(data_dir: Path, run_dir: Path, summary: dict[str, Any]) -> No
             name = f"best-{version}.txt"
             write_text_atomic(latest / name, "\n".join(row["ip"] for row in best) + "\n")
             published.add(name)
-        add_ips(best)
+        for row in best:
+            ip = row.get("ip")
+            if ip and ip not in seen_ips:
+                seen_ips.add(ip)
+                combined_ips.append(ip)
 
     if combined_ips:
         write_text_atomic(latest / "best.txt", "\n".join(combined_ips) + "\n")
@@ -188,7 +150,7 @@ def publish_latest(data_dir: Path, run_dir: Path, summary: dict[str, Any]) -> No
     write_json_atomic(latest / "latest.json", {k: v for k, v in summary.items() if k != "_published"})
     published.add("latest.json")
 
-    # 清理上一轮存在、本轮不再生成的地区文件。
+    # 清理上一轮存在、本轮不再生成的文件（包括旧版地区分组文件）。
     for path in latest.iterdir():
         if not path.is_file():
             continue

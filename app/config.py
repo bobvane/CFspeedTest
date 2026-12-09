@@ -9,8 +9,6 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from .regions import GROUP_BY_ID
-
 log = logging.getLogger(__name__)
 
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
@@ -27,18 +25,13 @@ DEFAULTS: dict[str, Any] = {
     },
     "scan": {
         "ip_version": "ipv4",
-        "region_mode": "all",
-        "regions": [],
-        "per_region_top_n": 10,
         "top_n": 10,
         "url": "https://cf.xiu2.xyz/url",
-        "cfcolo": "",
         "candidate_file": "",
         "timeout_minutes": 90,
         "cfst_args": [
             "-n", "100",
             "-t", "4",
-            "-dn", "10",
             "-dt", "8",
             "-tl", "300",
             "-tlr", "0.1",
@@ -125,31 +118,10 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
         log.warning("ip_version 只支持 ipv4 / ipv6 / both，已回退为 ipv4")
         version = "ipv4"
     scan["ip_version"] = version
-    region_mode = str(scan.get("region_mode") or "all").lower()
-    if region_mode not in ("all", "selected"):
-        log.warning("region_mode 只支持 all / selected，已回退为 all")
-        region_mode = "all"
-    raw_regions = scan.get("regions", [])
-    if isinstance(raw_regions, str):
-        raw_regions = [item.strip() for item in raw_regions.split(",") if item.strip()]
-    if not isinstance(raw_regions, list):
-        raw_regions = []
-    valid_regions: list[str] = []
-    for item in raw_regions:
-        group_id = str(item).strip()
-        if not group_id:
-            continue
-        if group_id in GROUP_BY_ID:
-            if group_id not in valid_regions:
-                valid_regions.append(group_id)
-        else:
-            log.warning("忽略未知地区组：%s", group_id)
-    scan["regions"] = valid_regions
-    scan["per_region_top_n"] = _as_int(scan.get("per_region_top_n"), 10, 1, 50)
-    if region_mode == "selected" and not valid_regions:
-        log.warning("region_mode=selected 但没有有效地区，已回退为 all")
-        region_mode = "all"
-    scan["region_mode"] = region_mode
+    # v0.1.6 起只做入口 IP 扫描，不再做地区多选/每地区 TopN。
+    # 清掉旧配置中的相关字段，避免隐藏的地区过滤继续生效。
+    for legacy_key in ("region_mode", "regions", "per_region_top_n", "cfcolo"):
+        scan.pop(legacy_key, None)
     scan["top_n"] = _as_int(scan.get("top_n"), 10, 1, 50)
     scan["timeout_minutes"] = _as_int(scan.get("timeout_minutes"), 90, 5, 720)
     args = scan.get("cfst_args", [])
@@ -159,15 +131,6 @@ def _normalize(cfg: dict[str, Any]) -> dict[str, Any]:
         args = list(DEFAULTS["scan"]["cfst_args"])
     scan["cfst_args"] = [str(item) for item in args]
     scan["url"] = str(scan.get("url") or "")
-    cfcolo = scan.get("cfcolo", "")
-    if isinstance(cfcolo, list):
-        cfcolo = ",".join(str(item) for item in cfcolo)
-    codes = [
-        part.strip().upper()
-        for part in re.split(r"[,\s]+", str(cfcolo or ""))
-        if part.strip()
-    ]
-    scan["cfcolo"] = ",".join(dict.fromkeys(codes))
     scan["candidate_file"] = str(scan.get("candidate_file") or "")
     for key in ("min_speed_mbs", "max_latency_ms", "max_loss_rate"):
         value = scan.get(key)
